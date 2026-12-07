@@ -28,6 +28,7 @@ pub fn run(store: &Store, network: Network, json: bool) -> Result<()> {
                     "mode": g.mode.as_str(),
                     "allowed_recipients": g.allowed_recipients,
                     "max_tx_sat": g.max_tx_sat,
+                    "alkanes": g.alkanes,
                     "expires_at": g.expires_at,
                 })
             })
@@ -54,8 +55,8 @@ pub fn run(store: &Store, network: Network, json: bool) -> Result<()> {
         return Ok(());
     }
 
-    let header = ["Agent", "Mode", "To", "Max-tx", "Expires"];
-    let rows: Vec<[String; 5]> = grants
+    let header = ["Agent", "Mode", "To", "Max-tx", "Alkanes", "Expires"];
+    let rows: Vec<[String; 6]> = grants
         .iter()
         .map(|g| {
             [
@@ -66,6 +67,7 @@ pub fn run(store: &Store, network: Network, json: bool) -> Result<()> {
                     Some(list) => list.len().to_string(),
                 },
                 g.max_tx_sat.map(format_sats).unwrap_or_else(|| "—".into()),
+                crate::commands::grant::alkanes_summary(&g.alkanes),
                 format!(
                     "in {}",
                     ui::human_duration(g.expires_at.saturating_sub(now))

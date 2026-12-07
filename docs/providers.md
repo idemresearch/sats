@@ -13,9 +13,11 @@ one up: mempool.space is the default.
 Not supported yet: [Rebar Labs](https://rebarlabs.io) and
 [UniSat](https://unisat.io).
 
-sats doesn't show inscriptions, Runes, or BRC-20 yet, whatever the provider.
-To avoid spending an inscription by accident, it skips outputs worth 546 or
-330 sats (see [Inscription postage](#inscription-postage)).
+sats doesn't show or protect inscriptions, Runes, or BRC-20, whatever the
+provider. It skips outputs worth exactly 546 or 330 sats, which catches
+inscriptions on the usual postage and nothing else (see
+[Inscription postage](#inscription-postage)). Don't restore a seed that
+holds those assets.
 
 ## Commands
 
@@ -65,9 +67,15 @@ saved.
 
 Before selecting coins, sats excludes outputs worth exactly 546 or 330 sats,
 the usual inscription postage, so it doesn't spend an inscription by
-accident. This check is local and needs no provider. It is a heuristic:
-assets on other values aren't detected. A human can pass `--allow-dust` to
-include these outputs for one send. Agents never can.
+accident. This check is local and needs no provider. A human can pass
+`--allow-dust` to include these outputs for one send. Agents never can.
+
+> **Warning:** this is a best-effort dust filter, not metaprotocol
+> protection. An inscription on any other value (600, 1,000, 10,000 sats)
+> and every Runes or BRC-20 balance looks like ordinary bitcoin to sats and
+> can be spent without a warning. Only Alkanes have indexer-backed
+> exclusion, and only with Subfrost. Don't restore a seed that holds
+> inscriptions, Runes, or BRC-20 into sats.
 
 ## Alkanes
 
@@ -160,8 +168,9 @@ that needs the provider. Local commands keep working while you fix it, and
 Providers estimate fees; you choose the confirmation target, per network, from
 1 to 1008 blocks (default 2), with `fee_target` under `[<network>]`. The
 target applies to every send, including approved agent requests. A human
-`--fee-rate` overrides it for one command. Agents can't choose a target or
-rate; you see the real fee in every approval review.
+`--fee-rate` overrides it for one command, on `sats send`,
+`sats alkanes send`, and `sats agent approve`. Agents can't choose a target
+or rate; you see the real fee and its rate in every approval review.
 
 A target is a fee-estimation preference, not a confirmation guarantee.
 Test-network estimates can be high. If a reviewed fee is higher than you

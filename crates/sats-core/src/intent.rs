@@ -40,7 +40,7 @@ pub struct AssetTransfer {
     pub amount: u128,
 }
 
-mod positive_decimal {
+pub(crate) mod positive_decimal {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
     pub fn serialize<S: Serializer>(amount: &u128, serializer: S) -> Result<S::Ok, S::Error> {
         if *amount == 0 {

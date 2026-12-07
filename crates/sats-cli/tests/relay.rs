@@ -66,7 +66,14 @@ fn relayed_grant(dir: &TempDir, relay: &str, agent: &str) -> (String, String) {
     let grant = sats_json(
         dir,
         &[
-            "--json", "agent", "grant", agent, "--max-tx", "10000", "--relay",
+            "--json",
+            "agent",
+            "grant",
+            agent,
+            "--max-tx",
+            "10000",
+            "--allow-wrap",
+            "--relay",
         ],
     );
     assert_eq!(grant["relay_mcp_url"], format!("{relay}/mcp"));

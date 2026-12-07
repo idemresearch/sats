@@ -25,9 +25,7 @@ pub mod execute;
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
-use sats_core::authz::{
-    AGENT_NAME_RULE, Decision, DenyReason, Grant, evaluate_send, valid_agent_name,
-};
+use sats_core::authz::{AGENT_NAME_RULE, Decision, DenyReason, Grant, evaluate, valid_agent_name};
 use sats_core::bitcoin::{Address, Network};
 use sats_core::event::{AgentEvent, EVENT_FORMAT_VERSION, EventKind};
 use sats_core::intent::{AssetId, AssetTransfer, RequestOperation, SendIntent};
@@ -188,7 +186,7 @@ pub struct CreateWrapParams<'a> {
     pub amount_sat: u64,
 }
 
-/// Read public frBTC facts, then file under the ordinary BTC grant. No
+/// Read public frBTC facts, then file under a grant that permits wraps. No
 /// transaction preparation or seed access. Repeated keys observe their
 /// existing receipt without provider I/O; new filings re-authenticate after
 /// discovery so revocation or replacement during network access takes effect.
@@ -271,8 +269,9 @@ pub struct CreateAlkanesSendParams<'a> {
 }
 
 /// File without resolving providers, preparing a transaction, or reading keys.
-/// The grant's recipient rule and amount cap apply to the fixed recipient
-/// postage; the asset quantity always requires exact human approval.
+/// The grant's Alkanes scope decides whether this asset and quantity may
+/// be proposed; its recipient rule and amount cap apply to the fixed
+/// recipient postage. The quantity always requires exact human approval.
 pub fn create_alkanes_send(
     store: &Store,
     network: Network,
@@ -380,7 +379,7 @@ fn create_inner(
     // The verdict at creation. The full ladder runs — recipient rule
     // included — so a refusal any later stage would repeat is recorded
     // now, before a human sees it.
-    let verdict = evaluate_send(&grant, &recipient, params.amount_sat, now);
+    let verdict = evaluate(&grant, &operation, &recipient, params.amount_sat, now);
     let state = match &verdict {
         Decision::Ask => RequestState::PendingApproval,
         Decision::Deny(reason) => RequestState::Denied {

@@ -199,6 +199,7 @@ pub fn build_plan(
         signer.to_string(),
         amount_sat,
         fee,
+        fee_rate,
         now,
         count,
         psbt,

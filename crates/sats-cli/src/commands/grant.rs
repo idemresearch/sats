@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use sats_core::authz::{GRANT_FORMAT_VERSION, Grant, new_grant_id};
+use sats_core::authz::{AlkanesScope, GRANT_FORMAT_VERSION, Grant, new_grant_id};
 use sats_core::bitcoin::Network;
 use sats_core::fmt::format_sats;
 use sats_core::token;
@@ -49,6 +49,7 @@ pub fn run(
         }
         Some(list)
     };
+    let alkanes = alkanes_scope(args)?;
     let net_name = network_name(network);
     let replacing = store.load_grant(net_name, agent)?.is_some();
     // Resolve the launch context before issuing a token, so a path that
@@ -87,6 +88,7 @@ pub fn run(
         if let Some(max_tx) = args.max_tx {
             rows.push(("Max tx", format!("{} sat", format_sats(max_tx))));
         }
+        rows.extend(alkanes_rows(&alkanes));
         rows.push(("For", ui::human_duration(lifetime)));
         ui::kv_rows(&rows);
     }
@@ -109,6 +111,7 @@ pub fn run(
         token_hash: issued.token_hash.clone(),
         mode,
         allowed_recipients,
+        alkanes,
         // The identity every request filed under this grant binds to:
         // 128 random bits, never reused by a re-issue.
         grant_id: new_grant_id().map_err(|e| anyhow::anyhow!(e))?,
@@ -133,6 +136,7 @@ pub fn run(
             "mode": grant.mode.as_str(),
             "allowed_recipients": grant.allowed_recipients,
             "max_tx_sat": grant.max_tx_sat,
+            "alkanes": grant.alkanes,
             "expires_at": grant.expires_at,
             "replaced": replacing,
             "grant_id": grant.grant_id,
@@ -266,4 +270,91 @@ fn validate_agent_name(agent: &str) -> Result<()> {
         bail!("{}", sats_core::authz::AGENT_NAME_RULE);
     }
     Ok(())
+}
+
+/// The Alkanes scope the flags describe. Ids are resolved and stored in
+/// the canonical spelling the intent digest hashes. A cap names an asset
+/// the human evidently means to allow, so it allows it; `--allow-alkanes`
+/// allows every asset and leaves the list empty.
+fn alkanes_scope(args: &crate::cli::GrantArgs) -> Result<AlkanesScope> {
+    let resolve = |flag: &str, asset: &str| {
+        sats_alkanes::names::resolve(asset)
+            .map(|id| id.to_string())
+            .map_err(|e| anyhow::anyhow!("invalid {flag}: {e}"))
+    };
+    let mut scope = AlkanesScope {
+        allow_wrap_frbtc: args.allow_wrap,
+        ..Default::default()
+    };
+    for asset in &args.allow_asset {
+        let id = resolve("--allow-asset", asset)?;
+        if !scope.allowed_assets.contains(&id) {
+            scope.allowed_assets.push(id);
+        }
+    }
+    for entry in &args.max_asset {
+        let (asset, cap) = entry
+            .split_once('=')
+            .with_context(|| format!("invalid --max-asset {entry:?} (try frbtc=100000)"))?;
+        let id = resolve("--max-asset", asset)?;
+        let cap = (!cap.is_empty() && cap.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| cap.parse::<u128>().ok())
+            .flatten()
+            .filter(|cap| *cap > 0)
+            .with_context(|| {
+                format!("invalid --max-asset {entry:?}: the cap is a positive whole number of base units")
+            })?;
+        if scope.max_asset_tx.insert(id.clone(), cap).is_some() {
+            bail!("--max-asset names {id} more than once");
+        }
+        if !args.allow_alkanes && !scope.allowed_assets.contains(&id) {
+            scope.allowed_assets.push(id);
+        }
+    }
+    scope.allow_transfers = args.allow_alkanes || !scope.allowed_assets.is_empty();
+    Ok(scope)
+}
+
+/// The scope as review rows.
+fn alkanes_rows(scope: &AlkanesScope) -> Vec<(&'static str, String)> {
+    let cap = |id: &str| {
+        scope
+            .max_asset_tx
+            .get(id)
+            .map(|cap| format!(", max {cap} base units"))
+            .unwrap_or_default()
+    };
+    let mut rows = Vec::new();
+    if scope.allow_transfers && scope.allowed_assets.is_empty() {
+        rows.push(("Alkanes", "any asset".to_string()));
+        for id in scope.max_asset_tx.keys() {
+            rows.push(("Asset", format!("{id}{}", cap(id))));
+        }
+    } else if scope.allow_transfers {
+        for id in &scope.allowed_assets {
+            rows.push(("Asset", format!("{id}{}", cap(id))));
+        }
+    }
+    if scope.allow_wrap_frbtc {
+        rows.push(("Wrap", "BTC to frBTC".to_string()));
+    }
+    rows
+}
+
+/// The scope in one table cell, for `agent list`.
+pub fn alkanes_summary(scope: &AlkanesScope) -> String {
+    let mut parts = Vec::new();
+    if scope.allow_transfers && scope.allowed_assets.is_empty() {
+        parts.push("any".to_string());
+    } else if scope.allow_transfers {
+        parts.push(scope.allowed_assets.join(","));
+    }
+    if scope.allow_wrap_frbtc {
+        parts.push("wrap".to_string());
+    }
+    if parts.is_empty() {
+        "—".to_string()
+    } else {
+        parts.join(" + ")
+    }
 }

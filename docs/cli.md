@@ -21,7 +21,7 @@ exact options in your installed version.
 | `sats agent list` | List active grants and their limits |
 | `sats agent revoke <name>` | Delete a grant immediately |
 | `sats agent requests [--all\|--watch]` | List requests that need attention, or stream new ones |
-| `sats agent approve [ID] [--yes]` | Review, authorize, sign, and broadcast one request |
+| `sats agent approve [ID] [--yes] [--fee-rate <SAT_VB>]` | Review, authorize, sign, and broadcast one request |
 | `sats agent dismiss <ID>` | Decline a request |
 | `sats agent log [--limit N] [--request ID]` | Show the agent event log |
 | `sats agent serve <name>` | Run the MCP server for an agent ([MCP](mcp.md)) |
@@ -157,7 +157,7 @@ Every send, human or agent, takes the same path:
    send. Your own unconfirmed change stays spendable. If every output is
    excluded, stop and say so.
 4. Estimate the fee for the configured target (2 blocks by default), unless
-   you pass `--fee-rate`.
+   you pass `--fee-rate` (whole sat/vB, 1 to 10,000).
 5. Build the unsigned PSBT in memory.
 
 A sync failure stops the send. `--allow-dust` applies only to that one command
@@ -203,6 +203,8 @@ rebroadcasts the saved bytes, without signing again.
 ```sh
 sats agent grant <name> [--for <DURATION>] [--max-tx <SATS>]
                  [--mode ask|observe] [--to <ADDRESS>]...
+                 [--allow-alkanes | --allow-asset <ASSET>...]
+                 [--max-asset <ASSET>=<AMOUNT>]... [--allow-wrap]
 ```
 
 | Option | Meaning |
@@ -211,6 +213,16 @@ sats agent grant <name> [--for <DURATION>] [--max-tx <SATS>]
 | `--max-tx` | Per-request amount cap, fee excluded. Anything above is refused outright. Without it, you review every amount. |
 | `--mode` | `ask` (default): every request waits for your approval. `observe`: read-only, and every request is refused. |
 | `--to` | Repeatable. Restricts recipients to this list; anyone else is refused. |
+| `--allow-alkanes` | Lets the agent propose transfers of any Alkanes asset. |
+| `--allow-asset` | Repeatable. Lets the agent propose transfers of these assets only: a `BLOCK:TX` id, or `frbtc`. Can't be combined with `--allow-alkanes`. |
+| `--max-asset` | Repeatable, `<ASSET>=<AMOUNT>`. Per-request cap on one asset in base units; a larger quantity is refused outright. Also allows that asset. |
+| `--allow-wrap` | Lets the agent propose BTC-to-frBTC wraps. |
+
+A grant without an Alkanes flag covers bitcoin sends only: an Alkanes
+transfer is refused as `alkanes_not_allowed` and a wrap as
+`wrap_not_allowed`. With `--allow-alkanes`, `--max-asset` caps the assets
+you name and leaves the rest to your review. The Alkanes scope is set when
+the grant is issued; to change it, re-issue the grant.
 
 Agent names are 1–32 characters of lowercase letters, digits, `-`, or `_`.
 Creating a grant requires your password, but the grant stores only limits and
@@ -274,7 +286,7 @@ and skips unreadable lines with a warning.
 
 ```sh
 sats agent approve               # pick from a list in your terminal
-sats agent approve <id> [--yes]  # approve a specific id or unique prefix
+sats agent approve <id> [--yes] [--fee-rate <SAT_VB>]  # a specific id or unique prefix
 sats agent dismiss <id>
 ```
 
@@ -290,7 +302,7 @@ To approve, sats:
 1. prepares the transaction on fresh chain state;
 2. checks that it pays exactly the recipient and amount the agent requested;
 3. re-checks the grant;
-4. shows wallet, network, full recipient, amount, fee, and total;
+4. shows wallet, network, full recipient, amount, fee, fee rate, and total;
 5. asks you to confirm, then asks for your password;
 6. re-checks the grant once more, signs, saves the transaction, and
    broadcasts.
@@ -301,8 +313,25 @@ result goes to stdout. A cancelled selection returns `status: cancelled`.
 
 A request outside its grant's current limits, or whose grant was revoked,
 expired, or re-issued, is refused before the password prompt and recorded as
-`denied`. The only way forward is a new request under a new grant. Approval
-has no `--fee-rate`. If fee estimation fails, fix the configured provider.
+`denied`. The only way forward is a new request under a new grant.
+
+`--fee-rate <SAT_VB>` sets the fee rate for this approval, in whole sat/vB
+from 1 to 10,000, instead of the provider's estimate. Use it when the
+estimate fails or is more than you want to pay. Everything else is
+unchanged: sats still syncs, applies every exclusion, and checks the
+transaction against the request and the grant. The review shows the rate as
+`[override]` or `[estimated]` beside the absolute fee. The rate is yours for
+this one execution. It isn't stored on the request, and agents can't supply
+one.
+
+If your rate makes the fee larger than the bitcoin being sent, sats warns
+and asks you to confirm on a terminal. `--yes` doesn't skip that
+confirmation. Asset transfers are exempt, because their bitcoin amount is
+only postage.
+
+If the provider's estimate does the same, the review carries a warning line
+and nothing else changes: `--yes` still applies, and you can decline and
+approve again with `--fee-rate`.
 
 `dismiss` declines a pending, failed, or unresolved request. It needs no
 password. Dismissing an unresolved request only closes the record: a
@@ -330,15 +359,16 @@ Agent transfer proposals use `request_alkanes_send`. The approval queue shows
 the protocol-qualified asset id and quantity separately from BTC postage.
 `sats agent approve` reviews the exact base-unit quantity, recipient, returned
 assets, 546-sat recipient postage, real fee, and total before the password,
-including with `--json` (review on stderr). Existing grants apply: the
-per-request cap checks the BTC postage, not asset quantities.
+including with `--json` (review on stderr). The grant must allow the
+transfer: `--allow-alkanes` or `--allow-asset`, within any `--max-asset`
+cap. `--max-tx` checks the BTC postage, not asset quantities.
 See [transfer requests](mcp.md#request_alkanes_send).
 
 `sats alkanes` is included in standard builds for the supported test networks.
 It needs Subfrost as the network's provider (`sats providers add subfrost`),
 and there is no fallback. Generic execution requires human operation.
-MCP can propose fixed BTC-to-frBTC wraps or exact Alkanes transfers under
-the existing grant, without a separate protocol permission; `sats agent approve`
+MCP can propose fixed BTC-to-frBTC wraps or exact Alkanes transfers when
+the grant allows them ([Agent grants](#agent-grants)); `sats agent approve`
 is their execution path. See [wrapping requests](mcp.md#request_wrap_frbtc). The corresponding
 [MCP reads](mcp.md#alkanes-reads) expose balance, inspection, and advisory
 simulation.

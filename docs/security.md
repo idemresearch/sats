@@ -53,7 +53,10 @@ other OS users, not against a process running as your user.
   not isolate a hostile process running as your OS user with shell access,
   which can tamper with wallet files or executables, read permitted memory,
   or intercept your input. sats has no independent signing hardware and
-  cannot protect a compromised operating system.
+  cannot protect a compromised operating system. Coding agents such as
+  Claude Code and Codex CLI are such a process: see
+  [Shell-capable agents](mcp.md#shell-capable-agents) for running one
+  behind a relay instead.
 - **Memory.** No long-running process keeps an unsealed seed, but `init`,
   restore, password checks, and signing briefly hold plaintext key
   material. `bip39` zeroizes its mnemonic on drop. Display strings, restore
@@ -88,6 +91,7 @@ grant and can never exceed it.
 | Mode | `ask` (default): every request waits for you. `observe`: read-only. There is no autonomous mode. |
 | `--max-tx` | Optional per-request amount cap, fee excluded; above it is `over_max_tx` |
 | `--to` allowlist | Optional; any other recipient is `recipient_not_allowed` |
+| Alkanes scope | Off by default. `--allow-alkanes` or `--allow-asset` permit transfers, `--max-asset` caps one request's quantity of an asset, `--allow-wrap` permits frBTC wraps |
 | Expiry | `--for`, default 24h |
 | Network | The one network the grant authorizes |
 | Token hash | SHA-256 of the agent's bearer token |
@@ -132,11 +136,12 @@ need.
 
 ### Grant format
 
-Grants use `format_version: 4`, a credential and scope with no budget.
-Wrapping uses the same limits as asset transfers and requires no
-protocol-specific permission. Grants of versions 1 through 3 carried a
+Grants use `format_version: 5`, a credential and scope with no budget and
+an explicit Alkanes scope. Grants of versions 1 through 3 carried a
 budget, so they are refused with re-issue guidance; their limits are never
-silently discarded. BTC send requests retain
+silently discarded. Version 4 had no Alkanes scope, so any grant could file
+transfers and wraps; it is refused the same way rather than read as
+"everything allowed" or silently narrowed. BTC send requests retain
 version 1; frBTC wrapping requests use version 3, binding their recorded
 contract facts and operation so an older binary cannot reinterpret them as
 plain payments. Asset-transfer requests use version 4 and a separate digest
@@ -155,14 +160,25 @@ alone is not enough.
 
 ## The authorization ladder
 
-`evaluate_send` is one deterministic, pure decision with typed outcomes. It
-checks, in order:
+`authz::evaluate` is one deterministic, pure decision with typed outcomes,
+for sends, wraps, and asset transfers alike. It checks, in order:
 
 1. expiry (`expired`);
 2. observe mode (`observe_only`);
 3. the recipient allowlist (`recipient_not_allowed`);
-4. the amount cap (`over_max_tx`);
-5. otherwise **ask**: the request is `pending_approval`.
+4. for an asset transfer, that the grant allows transfers
+   (`alkanes_not_allowed`); for a wrap, that it allows wraps
+   (`wrap_not_allowed`);
+5. for an asset transfer, the asset allowlist (`asset_not_allowed`);
+6. for an asset transfer, that asset's quantity cap (`over_max_asset`);
+7. the amount cap (`over_max_tx`), on the payment, the wrapped amount, or
+   a transfer's 546-sat postage;
+8. otherwise **ask**: the request is `pending_approval`.
+
+Rungs 4 through 6 don't apply to a bitcoin send. The Alkanes scope denies
+by default, so a grant issued without an Alkanes flag proposes bitcoin
+sends only. Its caps are per request, like `--max-tx`: the grant holds no
+asset budget.
 
 Ask is the only outcome that isn't a denial, so "no unapproved request
 reaches the signer" is a structural property of the ladder, not a setting.
@@ -228,13 +244,18 @@ place an agent request reaches the signer.
    reason `revoked`. A new grant never inherits old requests.
 2. **Prepare.** sats builds the transaction on fresh chain state through the
    same pipeline as a human send. Approval has no `--allow-dust` option.
+   You may pass `--fee-rate` to replace the provider's estimate; it
+   replaces nothing else, is not recorded on the request or in its intent
+   digest, and is never accepted from an agent.
 3. **Verify.** sats derives what the PSBT pays from the wallet's own
    descriptors and refuses unless it matches the recorded recipient and
    amount. A foreign input is refused outright.
 4. **Re-check.** The ladder runs again on the derived amount.
 5. **Review.** You see wallet, network, full recipient, amount, real fee,
-   and total, then confirm and enter your password. With `--json`, the
-   review goes to stderr. It is never skipped.
+   the fee rate and whether you or the provider chose it, and total, then
+   confirm and enter your password. With `--json`, the review goes to
+   stderr. It is never skipped. A fee larger than the payment under your
+   own `--fee-rate` needs a confirmation that `--yes` does not give.
 6. **Commit.** Under the grant lock, sats re-reads the request and the
    grant, re-runs the ladder, persists the request as `signing`, and
    records the approval in the audit log.
@@ -367,7 +388,21 @@ Balance, status, and history may show cached state and say so.
 
 Coin selection excludes outputs of exactly 546 or 330 sats, common
 inscription postage. This heuristic is local and does not detect assets on
-other output values. An Alkanes provider adds the separate indexer-backed
+other output values. It is a best-effort guard against one common case, not
+metaprotocol protection:
+
+- An inscription on any other value, such as 600, 1,000, or 10,000 sats, is
+  ordinary spendable bitcoin to sats.
+- Runes and BRC-20 balances are not detected on any output. sats has no
+  indexer for them, whatever the provider.
+- Nothing warns you when such an output is selected. It is spent as fee and
+  payment like any other coin, and the asset moves or is destroyed.
+
+**Don't restore a seed that holds inscriptions, Runes, or BRC-20 into
+sats.** Use a seed created for sats. No indexer-backed exclusion exists for
+those protocols; only Alkanes has one.
+
+An Alkanes provider adds the separate indexer-backed
 exclusion described under [Alkanes](#alkanes). Only a human CLI invocation
 can bypass the local heuristic with `--allow-dust`, for that invocation;
 it never bypasses the Alkanes exclusion.
@@ -413,8 +448,8 @@ provider's simulation is never the only check before the signer. Views come
 from the network's provider, which must be Subfrost. MCP exposes Alkanes balance, inspection,
 and advisory simulation, authenticated against the pinned network's grant
 on every call. These reads never prepare, execute, sign, or broadcast.
-The separate fixed `request_wrap_frbtc` capability files a request under
-the ordinary BTC grant for human approval. `request_alkanes_send` files an exact asset transfer under the same grant; generic contract execution proposals remain unavailable.
+The separate fixed `request_wrap_frbtc` capability files a request for
+human approval when the grant allows wraps. `request_alkanes_send` files an exact asset transfer when the grant allows that asset and quantity; generic contract execution proposals remain unavailable.
 Provider text is untrusted data, and asset quantities use decimal strings
 to preserve u128 precision. The generic simulation request format has not been
 verified against a live endpoint. Wrapping uses a separate exact-transaction
@@ -453,7 +488,7 @@ to the recipient.
 | Stolen wallet database | No private descriptors in SQLite | Addresses and balances exposed |
 | Stolen sealed seed | Argon2id plus authenticated encryption | Password strength; offline guessing |
 | Read grant file | Limits and token hash only | Reveals limits and expiry |
-| Stolen agent token | Every request waits for your password; the amount cap, allowlist, and expiry are enforced at filing and execution | Can file and read within the grant until it is revoked or expires |
+| Stolen agent token | Every request waits for your password; the amount cap, allowlist, Alkanes scope, and expiry are enforced at filing and execution | Can file and read within the grant until it is revoked or expires |
 | Lied-about amount or fee | Recomputed from the PSBT against the wallet's descriptors | An understated input yields an unrelayable transaction |
 | Inflated fee estimate | The real fee is in every approval review | Approving a high fee without reading it |
 | Compromised MCP process | Holds a token, never a key; forged approvals need the password | Same as a stolen token |
@@ -473,6 +508,12 @@ to the recipient.
 ## Operational guidance
 
 - Use a fresh seed made for sats, and never move it to mainnet.
+- Never restore a seed that holds inscriptions, Runes, or BRC-20: sats can
+  spend those outputs without noticing
+  ([Providers and inscription postage](#providers-and-inscription-postage)).
+- Don't run a shell-capable agent as the user that owns the wallet for
+  anything you care about; put it behind a relay
+  ([Shell-capable agents](mcp.md#shell-capable-agents)).
 - Back up the mnemonic and verify recovery independently.
 - Use a strong, unique wallet password.
 - Run sats only on a machine and user account you trust.
@@ -538,12 +579,15 @@ in `sats-alkanes::names`, today `frbtc` for `32:0`; it resolves before a
 request is recorded, so records and digests carry only ids. Request format 4 prevents older binaries
 from interpreting an asset transfer as an ordinary BTC payment.
 
-No protocol grant flags are added. The existing grant authorizes proposals;
-its recipient allowlist applies to the destination and its amount cap checks
-the fixed 546-sat recipient postage. **The grant does not cap asset quantity
-or value.** The human must review the asset id and exact base-unit quantity
-as well as recipient, returned assets, postage, fee, and total before
-authorizing that request.
+The grant's Alkanes scope decides what may be proposed: transfers are off
+unless the grant was issued with `--allow-alkanes` or `--allow-asset`, an
+asset allowlist is finite, and `--max-asset` is a hard per-request cap on
+one asset's base-unit quantity. The recipient allowlist applies to the
+destination and the amount cap checks the fixed 546-sat recipient postage.
+**The grant never caps an asset's value, and caps its quantity only where
+you set `--max-asset`.** The human must review the asset id and exact
+base-unit quantity as well as recipient, returned assets, postage, fee, and
+total before authorizing that request.
 
 The shared CLI/native transfer builder syncs successfully, selects indexed
 asset inputs, and excludes unrelated assets, unknown outputs, and dust from

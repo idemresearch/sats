@@ -118,8 +118,8 @@ a typed `FrbtcWrap` request; the common human-authorized request executor
 stages, verifies, simulates, re-checks, signs, and persists it. Pure wrapping
 composition, context protobuf encoding, response decoding, and independent
 output checking live in `sats-alkanes::wrap`. The typed contract facts and
-intent digest live in `sats-core`; the ordinary BTC authorization ladder
-applies without protocol permissions.
+intent digest live in `sats-core`; the authorization ladder applies, with
+the grant's wrap permission as one of its rungs.
 
 The shared `alkanes::transfer` module prepares and independently verifies
 unsigned transfers for human CLI sends and agent approvals. MCP
@@ -129,8 +129,10 @@ positive u128 quantity separately from the common BTC postage and fee facts.
 The digest binds both. Protocol-specific composition and checking stay in
 `sats-alkanes`, and native dispatch in `sats-wallet` refuses unsupported
 protocols. The common request executor reviews, rechecks indexed balances,
-and uses the same grant ladder and signing boundary as BTC sends.
-No protocol grant fields or agent-facing execution primitive are added.
+and uses the same grant ladder and signing boundary as BTC sends. The
+ladder's Alkanes rungs read the grant's Alkanes scope: whether transfers
+and wraps may be proposed, which assets, and per-request quantity caps.
+No agent-facing execution primitive is added.
 
 ### `sats-relay`
 
@@ -214,7 +216,7 @@ sequenceDiagram
 
 A new `request_wrap_frbtc` filing authenticates and checks for an existing
 receipt, reads the frBTC code hash and BTC signer from Subfrost, then
-rechecks the grant and files the canonical request under the ordinary BTC
+rechecks the grant and files the canonical request under the same
 ladder. Repeated calls return the stored receipt without provider access.
 Discovery reads public facts only; MCP never prepares a transaction.
 

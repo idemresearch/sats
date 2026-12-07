@@ -32,7 +32,7 @@ use crate::alkanes::{
     wrapping::{self, WrapReview},
 };
 use anyhow::{Context, Result, bail};
-use sats_core::authz::{Decision, DenyReason, Grant, SpendRequest, evaluate_send};
+use sats_core::authz::{Decision, DenyReason, Grant, SpendRequest, evaluate};
 use sats_core::bitcoin::Network;
 use sats_core::event::EventKind;
 use sats_core::intent::RequestOperation;
@@ -76,7 +76,25 @@ pub struct Staged {
     services: Services,
     wrap_review: Option<WrapReview>,
     asset_transfer_review: Option<TransferReview>,
+    fee_rate_overridden: bool,
     _claim: RequestClaim,
+}
+
+/// What the approving human chose for one execution. Nothing here comes
+/// from the agent or is recorded on the request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StageOptions {
+    /// Fee rate in whole sat/vB, replacing the provider's estimate.
+    pub fee_rate: Option<u64>,
+}
+
+/// The rate a staged transaction was built at, and where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeeRateReview {
+    /// Whole sat/vB, rounded up.
+    pub sat_vb: u64,
+    /// The human supplied it; otherwise the provider estimated it.
+    pub overridden: bool,
 }
 
 impl Staged {
@@ -105,6 +123,33 @@ impl Staged {
     /// PSBT, not from the caller.
     pub fn spend(&self) -> &SpendRequest {
         &self.spend
+    }
+
+    /// The fee rate the transaction was built at.
+    pub fn fee_rate(&self) -> FeeRateReview {
+        FeeRateReview {
+            sat_vb: self.prepared.fee_rate.to_sat_per_vb_ceil(),
+            overridden: self.fee_rate_overridden,
+        }
+    }
+
+    /// True when a human-chosen rate makes the fee exceed the bitcoin
+    /// being sent: almost always a mistyped rate. A surface must get an
+    /// explicit confirmation for it that no skip flag covers. Asset
+    /// transfers are exempt, since their bitcoin amount is only postage.
+    pub fn fee_exceeds_amount(&self) -> bool {
+        self.fee_rate_overridden && self.fee_above_amount()
+    }
+
+    /// True when the provider's estimate makes the fee exceed the bitcoin
+    /// being sent. Nobody typed this rate, so it is worth a visible
+    /// warning in the review and no more: it changes no confirmation.
+    pub fn estimated_fee_exceeds_amount(&self) -> bool {
+        !self.fee_rate_overridden && self.fee_above_amount()
+    }
+
+    fn fee_above_amount(&self) -> bool {
+        self.asset_transfer_review.is_none() && self.spend.fee_sat > self.spend.amount_sat
     }
 }
 
@@ -161,6 +206,32 @@ pub fn stage(
     resolve_services: impl FnOnce() -> Result<Services>,
     id_or_prefix: &str,
 ) -> Result<Stage> {
+    stage_with(
+        store,
+        network,
+        resolve_services,
+        id_or_prefix,
+        StageOptions::default(),
+    )
+}
+
+/// [`stage`] with the approving human's choices.
+///
+/// A fee-rate override is validated before the request is claimed, so a
+/// mistyped rate changes nothing. It replaces the provider's estimate
+/// only: the sync, the exclusions, the intent verification, and the
+/// grant's ladder run exactly as without it. The rate is not part of the
+/// request or its intent digest.
+pub fn stage_with(
+    store: &Store,
+    network: Network,
+    resolve_services: impl FnOnce() -> Result<Services>,
+    id_or_prefix: &str,
+    options: StageOptions,
+) -> Result<Stage> {
+    if let Some(sat_vb) = options.fee_rate {
+        prepare::fee_rate_override(sat_vb)?;
+    }
     let net_name = network_name(network);
     let request = store.find_agent_request(net_name, id_or_prefix)?;
     let request = reconcile(store, network, request)?;
@@ -215,9 +286,13 @@ pub fn stage(
     };
     // Precheck on the recorded amount, before spending a chain sync on a
     // request the grant now refuses.
-    if let Decision::Deny(reason) =
-        evaluate_send(&grant, &request.recipient, request.amount_sat, now)
-    {
+    if let Decision::Deny(reason) = evaluate(
+        &grant,
+        &request.operation,
+        &request.recipient,
+        request.amount_sat,
+        now,
+    ) {
         let denied = record_denied(store, net_name, request, reason.clone(), now)?;
         return Ok(Stage::Denied(Box::new(denied), reason));
     }
@@ -229,15 +304,24 @@ pub fn stage(
         match &request.operation {
             RequestOperation::Send => {
                 let mut ctx = walletd::open(store, network)?;
-                let prepare_request =
-                    prepare::PrepareRequest::for_agent(&request.recipient, request.amount_sat);
+                let prepare_request = prepare::PrepareRequest::for_agent(
+                    &request.recipient,
+                    request.amount_sat,
+                    options.fee_rate,
+                );
                 let prepared = prepare::build(&mut ctx, &services, &prepare_request)?;
                 ctx.persist()?;
                 Ok((ctx, services, prepared, None, None))
             }
             RequestOperation::FrbtcWrap { contract } => {
-                let wrap =
-                    wrapping::prepare(store, network, &services, contract, request.amount_sat)?;
+                let wrap = wrapping::prepare(
+                    store,
+                    network,
+                    &services,
+                    contract,
+                    request.amount_sat,
+                    options.fee_rate,
+                )?;
                 Ok((
                     wrap.ctx,
                     services,
@@ -255,7 +339,7 @@ pub fn stage(
                         .map_err(|e| anyhow::anyhow!("{e}"))?,
                     amount: intent.amount,
                     address: request.recipient.clone(),
-                    fee_rate: None,
+                    fee_rate: options.fee_rate,
                     postage_sat: request.amount_sat,
                 };
                 let transfer = transfer::prepare(store, network, &services, &args)?;
@@ -338,8 +422,13 @@ pub fn stage(
 
     // The ladder again on what the transaction actually pays, never on
     // the recorded figure alone. A refusal is recorded, terminal.
-    if let Decision::Deny(reason) = evaluate_send(&grant, &request.recipient, spend.amount_sat, now)
-    {
+    if let Decision::Deny(reason) = evaluate(
+        &grant,
+        &request.operation,
+        &request.recipient,
+        spend.amount_sat,
+        now,
+    ) {
         let denied = record_denied(store, net_name, request, reason.clone(), now)?;
         return Ok(Stage::Denied(Box::new(denied), reason));
     }
@@ -353,6 +442,7 @@ pub fn stage(
         services,
         wrap_review,
         asset_transfer_review,
+        fee_rate_overridden: options.fee_rate.is_some(),
         _claim: claim,
     })))
 }
@@ -432,9 +522,13 @@ fn commit_inner(
                 return Ok(Outcome::Denied(reason));
             }
         };
-        if let Decision::Deny(reason) =
-            evaluate_send(&grant, &request.recipient, spend.amount_sat, now)
-        {
+        if let Decision::Deny(reason) = evaluate(
+            &grant,
+            &request.operation,
+            &request.recipient,
+            spend.amount_sat,
+            now,
+        ) {
             let denied = record_denied_locked(store, net_name, request, reason.clone(), now)?;
             drop(grant_lock);
             journal_denied(store, net_name, &denied, reason.clone());
@@ -457,9 +551,13 @@ fn commit_inner(
         // Provider rechecks can take time: expiry must still hold when
         // `signing` is persisted.
         let now = now_checked()?;
-        if let Decision::Deny(reason) =
-            evaluate_send(&grant, &request.recipient, spend.amount_sat, now)
-        {
+        if let Decision::Deny(reason) = evaluate(
+            &grant,
+            &request.operation,
+            &request.recipient,
+            spend.amount_sat,
+            now,
+        ) {
             let denied = record_denied_locked(store, net_name, request, reason.clone(), now)?;
             drop(grant_lock);
             journal_denied(store, net_name, &denied, reason.clone());
@@ -977,6 +1075,12 @@ mod tests {
             token_hash: minted.token_hash.clone(),
             mode: GrantMode::Ask,
             allowed_recipients: None,
+            // These tests exercise execution, not the Alkanes scope.
+            alkanes: sats_core::authz::AlkanesScope {
+                allow_transfers: true,
+                allow_wrap_frbtc: true,
+                ..Default::default()
+            },
             grant_id: new_grant_id().unwrap(),
         }
     }
@@ -2511,7 +2615,7 @@ mod tests {
         let prepared = prepare::build(
             &mut ctx,
             &services,
-            &prepare::PrepareRequest::for_agent(ADDRESS, 10_000),
+            &prepare::PrepareRequest::for_agent(ADDRESS, 10_000, None),
         )
         .unwrap();
         ctx.persist().unwrap();

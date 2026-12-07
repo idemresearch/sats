@@ -64,6 +64,7 @@ pub(crate) fn prepare(
     services: &Services,
     contract: &FrbtcContract,
     amount_sat: u64,
+    fee_rate: Option<u64>,
 ) -> Result<PreparedWrap> {
     super::check_services(network, services)?;
     if amount_sat < DEFAULT_POSTAGE_SAT {
@@ -98,7 +99,7 @@ pub(crate) fn prepare(
         &signer,
         &receiver.address,
         amount_sat,
-        services.estimate_fee_rate()?,
+        super::human::fee_rate(services, fee_rate)?,
         &excluded.into_iter().collect::<Vec<_>>(),
         ctx.net_name,
         unix_now(),

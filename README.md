@@ -84,8 +84,9 @@ balances, inspect contracts, and run advisory simulations with
 `alkanes_balance`, `alkanes_inspect`, and `alkanes_simulate`. Alkanes reads
 provide no execution authority. It can propose BTC-to-frBTC wrapping with
 `request_wrap_frbtc` and exact Alkanes transfers with `request_alkanes_send`
-under the same grant. The per-payment cap applies to BTC amounts, not asset
-quantities; every transfer requires your approval. A valid spend request comes
+when the grant allows them (`--allow-wrap`, `--allow-alkanes`,
+`--allow-asset`, `--max-asset`); a grant without those flags covers bitcoin
+sends only. Every transfer requires your approval. A valid spend request comes
 back `pending_approval` and waits for you:
 
 ```sh
@@ -118,7 +119,7 @@ won't spend on out-of-date Bitcoin data, and by default it never spends 546- or
 
 Alkanes commands are included: `sats alkanes balance`, `inspect`, `simulate`,
 and `send`. They require Subfrost; transfers are human-authorized. Agents can propose BTC-to-frBTC wraps and Alkanes transfers
-within their existing grant; you review and approve each request. With
+when their grant allows them; you review and approve each request. With
 Subfrost selected, ordinary sends also exclude outputs
 carrying alkanes or not yet indexed. See [Alkanes](docs/cli.md#alkanes).
 

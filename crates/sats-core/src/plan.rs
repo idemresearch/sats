@@ -5,7 +5,7 @@
 //! explicit export writes a plain PSBT artifact instead. The durable
 //! retry/audit record is always a raw finalized transaction.
 
-use bdk_wallet::bitcoin::{Psbt, Transaction, consensus};
+use bdk_wallet::bitcoin::{FeeRate, Psbt, Transaction, consensus};
 use serde::{Deserialize, Serialize};
 
 use crate::error::PlanError;
@@ -29,15 +29,19 @@ pub struct PreparedSpend {
     pub fee_sat: u64,
     pub created_at: u64,
     pub excluded_utxos: u64,
+    /// The rate the transaction was built at, for the human's review.
+    pub fee_rate: FeeRate,
     psbt: Psbt,
 }
 
 impl PreparedSpend {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         network: String,
         recipient: String,
         amount_sat: u64,
         fee_sat: u64,
+        fee_rate: FeeRate,
         created_at: u64,
         excluded_utxos: u64,
         psbt: Psbt,
@@ -51,6 +55,7 @@ impl PreparedSpend {
             fee_sat,
             created_at,
             excluded_utxos,
+            fee_rate,
             psbt,
         }
     }

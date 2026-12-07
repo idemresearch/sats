@@ -3,8 +3,8 @@
 //!
 //! [`evaluate_send`] is pure — no clock, no IO — and is the single
 //! ladder every frontend decides through: the grant's hard boundaries
-//! (expiry, observe mode, recipient rule, per-request amount cap), then
-//! the terminal [`Decision::Ask`] — a valid proposal inside the grant,
+//! (expiry, observe mode, recipient rule, the Alkanes scope, per-request
+//! amount cap), then the terminal [`Decision::Ask`] — a valid proposal inside the grant,
 //! which only a human may authorize. A grant bounds what an agent may
 //! propose; the human's authorization executes one valid proposal
 //! inside it and never exceeds it. The grant alone never allows a spend:
@@ -16,9 +16,12 @@
 //! fee of every execution, so cumulative accounting would only repeat
 //! that judgement.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::fmt::format_sats;
+use crate::intent::RequestOperation;
 use crate::token;
 
 /// A fresh grant identity: 128 random bits, hex. Non-secret, unique per
@@ -38,11 +41,13 @@ pub fn new_grant_id() -> Result<String, String> {
 /// may carry restrictions this build cannot see, and ignoring them
 /// would widen authority. Older records are unreleased development
 /// state — versions 1 through 3 all carried a budget this build no
-/// longer enforces — and are refused rather than migrated; the fix is
+/// longer enforces, and version 4 let any grant file Alkanes transfers
+/// and wraps, which this build makes an explicit scope — and are
+/// refused rather than migrated; the fix is
 /// deleting the file and re-granting. Never reuse a retired number. (The one special case: a pre-daemon development
 /// file containing `wrapped_seed` is a seed disclosure and is refused
 /// with wallet-rotation guidance rather than a parse error.)
-pub const GRANT_FORMAT_VERSION: u32 = 4;
+pub const GRANT_FORMAT_VERSION: u32 = 5;
 
 const fn grant_format_version() -> u32 {
     GRANT_FORMAT_VERSION
@@ -132,6 +137,85 @@ pub struct Grant {
     /// `Some(vec![])` means none may be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_recipients: Option<Vec<String>>,
+    /// What the agent may propose beyond plain bitcoin sends. The
+    /// default permits nothing.
+    #[serde(default, skip_serializing_if = "AlkanesScope::is_empty")]
+    pub alkanes: AlkanesScope,
+}
+
+/// The protocol name an asset transfer must carry to fall under
+/// [`AlkanesScope`].
+pub const ALKANES_PROTOCOL: &str = "alkanes";
+
+/// The Alkanes operations a grant lets an agent propose, per request.
+/// Like the rest of a grant it is a scope, not a budget: nothing here
+/// accumulates. Asset ids are the canonical `BLOCK:TX` spelling the
+/// intent digest hashes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AlkanesScope {
+    /// Whether asset transfers may be proposed at all.
+    #[serde(default)]
+    pub allow_transfers: bool,
+    /// The assets that may be transferred. Empty means any asset, when
+    /// `allow_transfers` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_assets: Vec<String>,
+    /// Hard per-request quantity caps in base units, by asset. An asset
+    /// without an entry has no cap; the human reviews its quantity.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "decimal_caps"
+    )]
+    pub max_asset_tx: BTreeMap<String, u128>,
+    /// Whether BTC-to-frBTC wraps may be proposed.
+    #[serde(default)]
+    pub allow_wrap_frbtc: bool,
+}
+
+impl AlkanesScope {
+    /// The default scope: no Alkanes operation may be proposed.
+    pub fn is_empty(&self) -> bool {
+        *self == AlkanesScope::default()
+    }
+}
+
+/// Caps are u128, which JSON numbers cannot carry exactly: they are
+/// written as positive decimal strings, like asset amounts in an intent.
+mod decimal_caps {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer, de::Error, ser::SerializeMap};
+
+    pub fn serialize<S: Serializer>(
+        caps: &BTreeMap<String, u128>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(caps.len()))?;
+        for (asset, cap) in caps {
+            map.serialize_entry(asset, &cap.to_string())?;
+        }
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, u128>, D::Error> {
+        BTreeMap::<String, String>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(asset, cap)| {
+                let digits = !cap.is_empty() && cap.bytes().all(|b| b.is_ascii_digit());
+                digits
+                    .then(|| cap.parse::<u128>().ok())
+                    .flatten()
+                    .filter(|cap| *cap > 0)
+                    .map(|cap| (asset, cap))
+                    .ok_or_else(|| {
+                        D::Error::custom("asset cap must be a positive decimal u128 string")
+                    })
+            })
+            .collect()
+    }
 }
 
 /// What a prepared transaction pays and costs, derived from the PSBT —
@@ -173,6 +257,22 @@ pub enum DenyReason {
     /// editing the allowlist — never payment history — changes the list.
     RecipientNotAllowed {
         recipient: String,
+    },
+    /// The grant does not permit asset transfers.
+    AlkanesNotAllowed,
+    /// The grant does not permit frBTC wraps.
+    WrapNotAllowed,
+    /// The grant permits transfers, but not of this asset.
+    AssetNotAllowed {
+        asset: String,
+    },
+    /// The quantity exceeds the grant's per-request cap for this asset.
+    OverMaxAsset {
+        asset: String,
+        #[serde(with = "crate::intent::positive_decimal")]
+        requested: u128,
+        #[serde(with = "crate::intent::positive_decimal")]
+        max: u128,
     },
 }
 
@@ -216,11 +316,22 @@ pub fn valid_agent_name(agent: &str) -> bool {
 /// expired, or tightened grant refuses a request approved too late.
 ///
 /// Every rung is a grant boundary: expiry → observe mode → recipient
-/// rule → per-request amount cap. A proposal inside every boundary
+/// rule → the operation's Alkanes scope (whether the operation may be
+/// proposed, then the asset, then its quantity cap) → per-request
+/// amount cap. A proposal inside every boundary
 /// terminates in [`Decision::Ask`]. The specific boundary answers before
 /// the terminal ask, so a refusal names what was crossed. The fee is not
 /// a rung: sats computes it, not the agent, and the human reviews it.
-pub fn evaluate_send(grant: &Grant, recipient: &str, amount_sat: u64, now_unix: u64) -> Decision {
+///
+/// `amount_sat` is the bitcoin the operation moves: the payment, the
+/// wrapped amount, or an asset transfer's postage.
+pub fn evaluate(
+    grant: &Grant,
+    operation: &RequestOperation,
+    recipient: &str,
+    amount_sat: u64,
+    now_unix: u64,
+) -> Decision {
     // Expiry outranks everything: a dead grant reports dead.
     if grant.is_expired(now_unix) {
         return Decision::Deny(DenyReason::Expired {
@@ -237,6 +348,9 @@ pub fn evaluate_send(grant: &Grant, recipient: &str, amount_sat: u64, now_unix: 
             recipient: recipient.to_string(),
         });
     }
+    if let Some(reason) = grant.alkanes.refuses(operation) {
+        return Decision::Deny(reason);
+    }
     if let Some(max_tx_sat) = grant.max_tx_sat
         && amount_sat > max_tx_sat
     {
@@ -248,6 +362,52 @@ pub fn evaluate_send(grant: &Grant, recipient: &str, amount_sat: u64, now_unix: 
     // The terminal verdict: a valid proposal inside the grant still
     // waits for a human. The grant alone never authorizes a spend.
     Decision::Ask
+}
+
+/// PURE. [`evaluate`] for a plain bitcoin send.
+pub fn evaluate_send(grant: &Grant, recipient: &str, amount_sat: u64, now_unix: u64) -> Decision {
+    evaluate(
+        grant,
+        &RequestOperation::Send,
+        recipient,
+        amount_sat,
+        now_unix,
+    )
+}
+
+impl AlkanesScope {
+    /// The boundary an operation crosses, most general first: whether
+    /// the operation may be proposed, then the asset, then its cap.
+    fn refuses(&self, operation: &RequestOperation) -> Option<DenyReason> {
+        match operation {
+            RequestOperation::Send => None,
+            RequestOperation::FrbtcWrap { .. } => {
+                (!self.allow_wrap_frbtc).then_some(DenyReason::WrapNotAllowed)
+            }
+            RequestOperation::AssetTransfer { transfer } => {
+                if !self.allow_transfers {
+                    return Some(DenyReason::AlkanesNotAllowed);
+                }
+                let asset = &transfer.asset.id;
+                // Another protocol's ids are not this scope's to allow.
+                if transfer.asset.protocol != ALKANES_PROTOCOL
+                    || (!self.allowed_assets.is_empty() && !self.allowed_assets.contains(asset))
+                {
+                    return Some(DenyReason::AssetNotAllowed {
+                        asset: asset.clone(),
+                    });
+                }
+                match self.max_asset_tx.get(asset) {
+                    Some(&max) if transfer.amount > max => Some(DenyReason::OverMaxAsset {
+                        asset: asset.clone(),
+                        requested: transfer.amount,
+                        max,
+                    }),
+                    _ => None,
+                }
+            }
+        }
+    }
 }
 
 impl Grant {
@@ -270,6 +430,10 @@ impl DenyReason {
             DenyReason::ObserveOnly => "observe_only",
             DenyReason::Revoked => "revoked",
             DenyReason::RecipientNotAllowed { .. } => "recipient_not_allowed",
+            DenyReason::AlkanesNotAllowed => "alkanes_not_allowed",
+            DenyReason::WrapNotAllowed => "wrap_not_allowed",
+            DenyReason::AssetNotAllowed { .. } => "asset_not_allowed",
+            DenyReason::OverMaxAsset { .. } => "over_max_asset",
         }
     }
 
@@ -293,6 +457,18 @@ impl DenyReason {
             DenyReason::RecipientNotAllowed { recipient } => {
                 format!("recipient {recipient} is not on the grant's allowlist")
             }
+            DenyReason::AlkanesNotAllowed => "grant does not permit Alkanes transfers".to_string(),
+            DenyReason::WrapNotAllowed => "grant does not permit frBTC wraps".to_string(),
+            DenyReason::AssetNotAllowed { asset } => {
+                format!("asset {asset} is not on the grant's asset allowlist")
+            }
+            DenyReason::OverMaxAsset {
+                asset,
+                requested,
+                max,
+            } => format!(
+                "asset      {asset}\nrequested  {requested} base units\nmax asset  {max} base units"
+            ),
         }
     }
 }
@@ -315,6 +491,7 @@ mod tests {
             token_hash: token.token_hash,
             mode: GrantMode::Ask,
             allowed_recipients: None,
+            alkanes: AlkanesScope::default(),
         }
     }
 
@@ -553,8 +730,24 @@ mod tests {
                 },
                 "recipient_not_allowed",
             ),
+            (DenyReason::AlkanesNotAllowed, "alkanes_not_allowed"),
+            (DenyReason::WrapNotAllowed, "wrap_not_allowed"),
+            (
+                DenyReason::AssetNotAllowed {
+                    asset: "2:1".into(),
+                },
+                "asset_not_allowed",
+            ),
+            (
+                DenyReason::OverMaxAsset {
+                    asset: "32:0".into(),
+                    requested: u128::MAX,
+                    max: 1,
+                },
+                "over_max_asset",
+            ),
         ];
-        assert_eq!(cases.len(), 5, "every variant is listed");
+        assert_eq!(cases.len(), 9, "every variant is listed");
         for (reason, code) in cases {
             let json = serde_json::to_value(&reason).unwrap();
             assert_eq!(json["reason"], code);
@@ -598,6 +791,169 @@ mod tests {
         // Defaulted fields stay off the wire, so quiet grants stay small.
         let quiet = serde_json::to_value(grant(None)).unwrap();
         assert!(quiet.get("allowed_recipients").is_none());
+        assert!(quiet.get("alkanes").is_none());
         assert_eq!(quiet["mode"], "ask");
+    }
+
+    const FRBTC: &str = "32:0";
+    const OTHER: &str = "2:1";
+
+    fn transfer(asset: &str, amount: u128) -> RequestOperation {
+        RequestOperation::AssetTransfer {
+            transfer: crate::intent::AssetTransfer {
+                asset: crate::intent::AssetId {
+                    protocol: ALKANES_PROTOCOL.into(),
+                    id: asset.into(),
+                },
+                amount,
+            },
+        }
+    }
+
+    fn wrap() -> RequestOperation {
+        RequestOperation::FrbtcWrap {
+            contract: crate::intent::FrbtcContract {
+                signer_address: RECIPIENT.into(),
+                code_hash: "00".into(),
+            },
+        }
+    }
+
+    fn deny_code(g: &Grant, op: &RequestOperation, amount_sat: u64) -> Option<&'static str> {
+        match evaluate(g, op, RECIPIENT, amount_sat, NOW) {
+            Decision::Ask => None,
+            Decision::Deny(reason) => Some(reason.code()),
+        }
+    }
+
+    /// A grant issued without an Alkanes scope proposes bitcoin sends
+    /// and nothing else.
+    #[test]
+    fn the_default_scope_permits_only_bitcoin_sends() {
+        let g = grant(None);
+        assert_eq!(deny_code(&g, &RequestOperation::Send, 1), None);
+        assert_eq!(
+            deny_code(&g, &transfer(FRBTC, 1), 546),
+            Some("alkanes_not_allowed")
+        );
+        assert_eq!(deny_code(&g, &wrap(), 10_000), Some("wrap_not_allowed"));
+    }
+
+    /// Transfers and wraps are separate permissions, and neither touches
+    /// a bitcoin send.
+    #[test]
+    fn transfers_and_wraps_are_separate_permissions() {
+        let mut g = grant(None);
+        g.alkanes.allow_transfers = true;
+        assert_eq!(deny_code(&g, &transfer(OTHER, u128::MAX), 546), None);
+        assert_eq!(deny_code(&g, &wrap(), 10_000), Some("wrap_not_allowed"));
+
+        let mut g = grant(None);
+        g.alkanes.allow_wrap_frbtc = true;
+        assert_eq!(deny_code(&g, &wrap(), 10_000), None);
+        assert_eq!(
+            deny_code(&g, &transfer(FRBTC, 1), 546),
+            Some("alkanes_not_allowed")
+        );
+    }
+
+    #[test]
+    fn an_asset_allowlist_is_finite_and_a_cap_is_inclusive() {
+        let mut g = grant(None);
+        g.alkanes.allow_transfers = true;
+        g.alkanes.allowed_assets = vec![FRBTC.into()];
+        g.alkanes.max_asset_tx.insert(FRBTC.into(), 100);
+        assert_eq!(deny_code(&g, &transfer(FRBTC, 100), 546), None);
+        assert_eq!(
+            evaluate(&g, &transfer(FRBTC, 101), RECIPIENT, 546, NOW),
+            Decision::Deny(DenyReason::OverMaxAsset {
+                asset: FRBTC.into(),
+                requested: 101,
+                max: 100,
+            })
+        );
+        assert_eq!(
+            evaluate(&g, &transfer(OTHER, 1), RECIPIENT, 546, NOW),
+            Decision::Deny(DenyReason::AssetNotAllowed {
+                asset: OTHER.into()
+            })
+        );
+        // A cap on one asset says nothing about another the grant allows.
+        g.alkanes.allowed_assets.clear();
+        assert_eq!(deny_code(&g, &transfer(OTHER, u128::MAX), 546), None);
+        // An id from another protocol is never matched by an Alkanes entry.
+        let mut foreign = transfer(FRBTC, 1);
+        if let RequestOperation::AssetTransfer { transfer } = &mut foreign {
+            transfer.asset.protocol = "runes".into();
+        }
+        assert_eq!(deny_code(&g, &foreign, 546), Some("asset_not_allowed"));
+    }
+
+    /// The order of the rungs is the contract: a transfer crossing every
+    /// boundary reports them one at a time, in this order, as each is
+    /// lifted.
+    #[test]
+    fn the_ladder_order_for_an_asset_transfer_is_frozen() {
+        let mut g = grant(Some(100));
+        g.mode = GrantMode::Observe;
+        g.allowed_recipients = Some(vec![]);
+        g.alkanes.max_asset_tx.insert(FRBTC.into(), 1);
+        g.alkanes.allowed_assets = vec![OTHER.into()];
+        let op = transfer(FRBTC, 2);
+        let code = |g: &Grant, now| match evaluate(g, &op, RECIPIENT, 546, now) {
+            Decision::Ask => "ask",
+            Decision::Deny(reason) => reason.code(),
+        };
+        assert_eq!(code(&g, 5_000), "expired");
+        assert_eq!(code(&g, NOW), "observe_only");
+        g.mode = GrantMode::Ask;
+        assert_eq!(code(&g, NOW), "recipient_not_allowed");
+        g.allowed_recipients = None;
+        assert_eq!(code(&g, NOW), "alkanes_not_allowed");
+        g.alkanes.allow_transfers = true;
+        assert_eq!(code(&g, NOW), "asset_not_allowed");
+        g.alkanes.allowed_assets.push(FRBTC.into());
+        assert_eq!(code(&g, NOW), "over_max_asset");
+        g.alkanes.max_asset_tx.insert(FRBTC.into(), 2);
+        assert_eq!(code(&g, NOW), "over_max_tx");
+        g.max_tx_sat = Some(546);
+        assert_eq!(code(&g, NOW), "ask");
+    }
+
+    #[test]
+    fn a_wrap_answers_its_permission_before_the_amount_cap() {
+        let mut g = grant(Some(100));
+        assert_eq!(deny_code(&g, &wrap(), 10_000), Some("wrap_not_allowed"));
+        g.alkanes.allow_wrap_frbtc = true;
+        assert_eq!(deny_code(&g, &wrap(), 10_000), Some("over_max_tx"));
+    }
+
+    #[test]
+    fn the_alkanes_scope_round_trips_with_caps_as_decimal_strings() {
+        let mut g = grant(None);
+        g.alkanes = AlkanesScope {
+            allow_transfers: true,
+            allowed_assets: vec![FRBTC.into()],
+            max_asset_tx: BTreeMap::from([(FRBTC.to_string(), u128::MAX)]),
+            allow_wrap_frbtc: true,
+        };
+        let json = serde_json::to_value(&g).unwrap();
+        assert_eq!(
+            json["alkanes"]["max_asset_tx"][FRBTC],
+            u128::MAX.to_string()
+        );
+        let back: Grant = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back.alkanes, g.alkanes);
+        for bad in [
+            serde_json::json!(1),
+            serde_json::json!("0"),
+            serde_json::json!("-1"),
+            serde_json::json!("1.5"),
+            serde_json::json!(""),
+        ] {
+            let mut json = json.clone();
+            json["alkanes"]["max_asset_tx"][FRBTC] = bad;
+            assert!(serde_json::from_value::<Grant>(json).is_err());
+        }
     }
 }

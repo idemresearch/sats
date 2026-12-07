@@ -415,6 +415,7 @@ impl Sim {
             token_hash: issued.token_hash.clone(),
             mode: Default::default(),
             allowed_recipients: None,
+            alkanes: Default::default(),
             grant_id: new_grant_id()?,
         };
         let out = json!({

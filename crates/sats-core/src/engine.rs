@@ -74,6 +74,7 @@ pub fn build_plan(
         recipient.to_string(),
         amount.to_sat(),
         fee_sat,
+        fee_rate,
         now_unix,
         excluded_utxos,
         psbt,

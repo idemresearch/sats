@@ -130,12 +130,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 commands::recipients::disallow(&store, network, &name, &address, json)
             }
             cli::AgentCommand::List => commands::grants::run(&store, network, json),
-            cli::AgentCommand::Approve { id, yes } => commands::approve::run(
+            cli::AgentCommand::Approve { id, yes, fee_rate } => commands::approve::run(
                 &store,
                 network,
                 || Ok(services(&config)?),
                 id.as_deref(),
                 yes,
+                fee_rate,
                 json,
             ),
             cli::AgentCommand::Dismiss { id } => commands::dismiss::run(&store, network, &id, json),

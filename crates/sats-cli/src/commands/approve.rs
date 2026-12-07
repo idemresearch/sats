@@ -10,7 +10,7 @@ use sats_core::fmt::format_sats;
 use sats_core::signer::LocalSigner;
 use sats_wallet::config::network_name;
 use sats_wallet::provider::Services;
-use sats_wallet::request::execute::{self, Outcome, Stage};
+use sats_wallet::request::execute::{self, Outcome, Stage, StageOptions};
 use sats_wallet::store::Store;
 
 use crate::commands::requests;
@@ -22,14 +22,31 @@ pub fn run(
     resolve_services: impl FnOnce() -> Result<Services>,
     id_or_prefix: Option<&str>,
     yes: bool,
+    fee_rate: Option<u64>,
     json: bool,
 ) -> Result<()> {
     #[cfg(feature = "mcp")]
     return crate::commands::relay::after_decision(store, network, || {
-        approve(store, network, resolve_services, id_or_prefix, yes, json)
+        approve(
+            store,
+            network,
+            resolve_services,
+            id_or_prefix,
+            yes,
+            fee_rate,
+            json,
+        )
     });
     #[cfg(not(feature = "mcp"))]
-    approve(store, network, resolve_services, id_or_prefix, yes, json)
+    approve(
+        store,
+        network,
+        resolve_services,
+        id_or_prefix,
+        yes,
+        fee_rate,
+        json,
+    )
 }
 
 fn approve(
@@ -38,8 +55,13 @@ fn approve(
     resolve_services: impl FnOnce() -> Result<Services>,
     id_or_prefix: Option<&str>,
     yes: bool,
+    fee_rate: Option<u64>,
     json: bool,
 ) -> Result<()> {
+    // A mistyped rate stops here, before a menu or any request is touched.
+    if let Some(sat_vb) = fee_rate {
+        sats_wallet::prepare::fee_rate_override(sat_vb)?;
+    }
     let selected = if id_or_prefix.is_none() {
         match requests::select_for_review(store, network)? {
             Some(selected) => Some(selected),
@@ -59,7 +81,8 @@ fn approve(
         requests::reread_selection(store, network, selected)?;
     }
     let id = id_or_prefix.unwrap_or_else(|| &selected.as_ref().expect("selected request").id);
-    let staged = match execute::stage(store, network, resolve_services, id)? {
+    let options = StageOptions { fee_rate };
+    let staged = match execute::stage_with(store, network, resolve_services, id, options)? {
         Stage::Ready(staged) => staged,
         Stage::Denied(request, reason) => return report_denied(&request.id, &reason, json),
     };
@@ -68,7 +91,10 @@ fn approve(
     }
     // A menu choice only asks to review. Even --yes cannot turn that
     // choice into authorization without the subsequent confirmation.
-    let confirm = selected.is_some() || !yes;
+    // Nor can it skip a fee larger than the payment under a typed rate.
+    let high_fee = staged.fee_exceeds_amount();
+    let confirm = selected.is_some() || !yes || high_fee;
+    let rate = staged.fee_rate();
 
     // The human reviews the real transaction before authorizing it, in
     // every mode. With --json, stdout stays a machine-readable result and
@@ -91,6 +117,18 @@ fn approve(
         (
             "Fee",
             format!("{} sat", format_sats(staged.spend().fee_sat)),
+        ),
+        (
+            "Fee rate",
+            format!(
+                "{} sat/vB [{}]",
+                rate.sat_vb,
+                if rate.overridden {
+                    "override"
+                } else {
+                    "estimated"
+                }
+            ),
         ),
         (
             "Total",
@@ -139,9 +177,35 @@ fn approve(
                 .join(", "),
         ));
     }
+    let prompt = if high_fee {
+        "Approve and sign with this fee?"
+    } else {
+        "Approve and sign?"
+    };
+    // A fee above the payment never defaults to yes.
+    let default_yes = selected.is_none() && !high_fee;
+    let no_terminal = !std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let estimate_warning = staged.estimated_fee_exceeds_amount().then(|| {
+        format!(
+            "the estimated fee ({} sat at {} sat/vB) is more than the {} sat being sent — \
+             pass --fee-rate to choose a lower rate",
+            format_sats(staged.spend().fee_sat),
+            rate.sat_vb,
+            format_sats(staged.spend().amount_sat),
+        )
+    });
     if json {
         ui::kv_rows_stderr(&rows);
-        if confirm && !ui::confirm_stderr("Approve and sign?", selected.is_none())? {
+        if let Some(warning) = &estimate_warning {
+            eprintln!("! {warning}");
+        }
+        if high_fee && no_terminal {
+            anyhow::bail!("{} — confirm it on a terminal", high_fee_warning(&staged));
+        }
+        if high_fee {
+            eprintln!("{}", high_fee_warning(&staged));
+        }
+        if confirm && !ui::confirm_stderr(prompt, default_yes)? {
             eprintln!("aborted — the request remains available for review");
             if selected.is_some() {
                 println!(
@@ -153,7 +217,16 @@ fn approve(
         }
     } else {
         ui::kv_rows(&rows);
-        if confirm && !ui::confirm("Approve and sign?", selected.is_none())? {
+        if let Some(warning) = &estimate_warning {
+            ui::warn(warning);
+        }
+        if high_fee && no_terminal {
+            anyhow::bail!("{} — confirm it on a terminal", high_fee_warning(&staged));
+        }
+        if high_fee {
+            ui::warn(&high_fee_warning(&staged));
+        }
+        if confirm && !ui::confirm(prompt, default_yes)? {
             ui::dim("aborted — the request remains available for review");
             return Ok(());
         }
@@ -253,6 +326,16 @@ fn approve(
         }
         Outcome::Denied(reason) => report_denied(&request_id, &reason, json),
     }
+}
+
+fn high_fee_warning(staged: &execute::Staged) -> String {
+    format!(
+        "the fee ({} sat at {} sat/vB) is more than the {} sat being sent — \
+         check --fee-rate; --yes does not skip this confirmation",
+        format_sats(staged.spend().fee_sat),
+        staged.fee_rate().sat_vb,
+        format_sats(staged.spend().amount_sat),
+    )
 }
 
 /// A grant boundary refused the request at execution. In JSON the

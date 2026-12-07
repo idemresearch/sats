@@ -544,7 +544,7 @@ fn alkanes_send_request_is_local_keyless_human_approved_and_observed() {
         .to_string(),
     )
     .unwrap();
-    let token = grant_token(&dir, "claude", &["--max-tx", "546"]);
+    let token = grant_token(&dir, "claude", &["--max-tx", "546", "--allow-alkanes"]);
     let mut mcp = McpSession::start(&dir, "claude", &token);
     handshake(&mut mcp);
     let seed_path = dir.path().join("wallets/main/seed.sealed");
@@ -644,7 +644,8 @@ fn alkanes_send_request_is_local_keyless_human_approved_and_observed() {
 #[test]
 fn alkanes_send_requests_record_a_known_name_as_its_id() {
     let dir = TempDir::new().unwrap();
-    let fx = funded_setup(&dir, &[], &[100_000]);
+    // The grant allows the asset by name too, and stores its id.
+    let fx = funded_setup(&dir, &["--allow-asset", "FRBTC"], &[100_000]);
     let mut mcp = McpSession::start(&dir, "claude", &fx.token);
     handshake(&mut mcp);
     let args = |id: &str| serde_json::json!({"id":id,"amount":"1000","address":ADDRESS,"idempotency_key":"named"});
@@ -658,6 +659,104 @@ fn alkanes_send_requests_record_a_known_name_as_its_id() {
     let by_id = mcp.call_tool(3, "request_alkanes_send", args("32:0"));
     assert_eq!(by_id["request_id"], by_name["request_id"], "{by_id}");
     assert_eq!(by_id["status"], "pending_approval");
+}
+
+/// A grant covers bitcoin sends only until the human scopes Alkanes in.
+/// Each scope boundary is a typed, terminal denial filed without keys or
+/// a provider, and none of them reaches approval.
+#[test]
+fn alkanes_requests_obey_the_grants_asset_scope() {
+    let dir = TempDir::new().unwrap();
+    let fx = funded_setup(&dir, &[], &[100_000]);
+    let transfer = |id: &str, amount: &str, key: &str| serde_json::json!({"id":id,"amount":amount,"address":ADDRESS,"idempotency_key":key});
+
+    // The default grant: no transfers, and the view says so.
+    let mut mcp = McpSession::start(&dir, "claude", &fx.token);
+    handshake(&mut mcp);
+    let view = mcp.call_tool(2, "get_grant", serde_json::json!({}));
+    assert_eq!(
+        view["alkanes"],
+        serde_json::json!({
+            "allow_transfers": false,
+            "allowed_assets": [],
+            "max_asset_tx": {},
+            "allow_wrap_frbtc": false,
+        })
+    );
+    let denied = mcp.call_tool(3, "request_alkanes_send", transfer("32:0", "1", "none"));
+    assert_eq!(denied["status"], "denied", "{denied}");
+    assert_eq!(denied["reason"], "alkanes_not_allowed");
+    // A bitcoin send is untouched by the Alkanes scope.
+    assert_eq!(
+        mcp.request_send(4, 1_000, "btc")["status"],
+        "pending_approval"
+    );
+    drop(mcp);
+
+    // An allowlist with a cap: the cap also allows its asset.
+    let token = grant_token(
+        &dir,
+        "claude",
+        &[
+            "--allow-asset",
+            "2:0",
+            "--max-asset",
+            "frbtc=1000",
+            "--max-tx",
+            "546",
+        ],
+    );
+    let mut mcp = McpSession::start(&dir, "claude", &token);
+    handshake(&mut mcp);
+    let view = mcp.call_tool(2, "get_grant", serde_json::json!({}));
+    assert_eq!(
+        view["alkanes"],
+        serde_json::json!({
+            "allow_transfers": true,
+            "allowed_assets": ["2:0", "32:0"],
+            "max_asset_tx": {"32:0": "1000"},
+            "allow_wrap_frbtc": false,
+        })
+    );
+    let other = mcp.call_tool(3, "request_alkanes_send", transfer("2:1", "1", "other"));
+    assert_eq!(other["status"], "denied", "{other}");
+    assert_eq!(other["reason"], "asset_not_allowed");
+    let over = mcp.call_tool(4, "request_alkanes_send", transfer("32:0", "1001", "over"));
+    assert_eq!(over["status"], "denied", "{over}");
+    assert_eq!(over["reason"], "over_max_asset");
+    assert_eq!(
+        mcp.check_request(5, &id_of(&over))["reason"],
+        "over_max_asset"
+    );
+    // A denial is terminal: approval refuses it and signs nothing.
+    let approval = sats_output(&dir, &["agent", "approve", &id_of(&over), "--yes"]);
+    assert!(!approval.status.success());
+    // The cap is inclusive, and an allowed asset without a cap has none.
+    for (id, amount, key) in [
+        ("frbtc", "1000", "at-cap"),
+        ("2:0", &u128::MAX.to_string(), "uncapped"),
+    ] {
+        let filed = mcp.call_tool(6, "request_alkanes_send", transfer(id, amount, key));
+        assert_eq!(filed["status"], "pending_approval", "{filed}");
+    }
+    assert_eq!(saved_transactions(&dir), 0);
+
+    // A record from before the scope existed is refused, never read as
+    // "everything allowed": the fix is re-issuing the grant.
+    let grant_path = dir.path().join("wallets/main/signet/grants/claude.json");
+    let mut grant = read_json(&grant_path);
+    grant["format_version"] = 4.into();
+    grant.as_object_mut().unwrap().remove("alkanes");
+    std::fs::write(&grant_path, grant.to_string()).unwrap();
+    let refused = mcp.call_tool(7, "request_alkanes_send", transfer("2:0", "1", "old"));
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("sats agent grant claude"),
+        "{refused}"
+    );
 }
 
 #[test]
@@ -752,7 +851,15 @@ fn frbtc_wrap_request_is_human_approved_and_observed_end_to_end() {
     assert_eq!(info["id"], "32:0", "{info}");
     let grant_output = sats_output(
         &dir,
-        &["--json", "agent", "grant", "claude", "--max-tx", "10000"],
+        &[
+            "--json",
+            "agent",
+            "grant",
+            "claude",
+            "--max-tx",
+            "10000",
+            "--allow-wrap",
+        ],
     );
     assert!(
         grant_output.status.success(),
@@ -766,6 +873,8 @@ fn frbtc_wrap_request_is_human_approved_and_observed_end_to_end() {
     handshake(&mut mcp);
     let view = mcp.call_tool(2, "get_grant", serde_json::json!({}));
     assert!(view.get("alkanes_wrap").is_none());
+    assert_eq!(view["alkanes"]["allow_wrap_frbtc"], true);
+    assert_eq!(view["alkanes"]["allow_transfers"], false);
     // Filing reads public contract facts without loading a seed or preparing.
     let seed_path = dir.path().join("wallets/main/seed.sealed");
     let sealed = std::fs::read(&seed_path).unwrap();

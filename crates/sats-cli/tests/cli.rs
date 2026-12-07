@@ -1439,6 +1439,101 @@ fn unreleased_auto_state_fails_closed_and_is_recreated() {
     );
 }
 
+/// The Alkanes flags build the grant's scope: ids are canonical, a cap
+/// allows its asset, and a malformed flag issues nothing.
+#[test]
+fn grant_flags_build_the_alkanes_scope() {
+    let dir = TempDir::new().unwrap();
+    init_wallet(&dir);
+    let grant_path = dir.path().join("wallets/main/signet/grants/claude.json");
+    for bad in [
+        vec!["--max-asset", "frbtc"],
+        vec!["--max-asset", "frbtc=0"],
+        vec!["--max-asset", "frbtc=1.5"],
+        vec!["--max-asset", "frbtc=1", "--max-asset", "32:0=2"],
+        vec!["--allow-asset", "diesel"],
+        vec!["--allow-alkanes", "--allow-asset", "2:0"],
+    ] {
+        sats(&dir)
+            .args(["agent", "grant", "claude"])
+            .args(&bad)
+            .assert()
+            .failure();
+        assert!(!grant_path.exists(), "{bad:?} issued a grant");
+    }
+
+    // The default grant has no Alkanes scope on disk at all.
+    sats(&dir)
+        .args(["agent", "grant", "claude"])
+        .assert()
+        .success();
+    let grant: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&grant_path).unwrap()).unwrap();
+    assert!(grant.get("alkanes").is_none());
+
+    let issued = json_stdout(
+        sats(&dir)
+            .args([
+                "--json",
+                "agent",
+                "grant",
+                "claude",
+                "--allow-asset",
+                "02:00",
+                "--allow-asset",
+                "2:0",
+                "--max-asset",
+                "FRBTC=1000",
+                "--allow-wrap",
+            ])
+            .assert()
+            .success(),
+    );
+    let scope = serde_json::json!({
+        "allow_transfers": true,
+        "allowed_assets": ["2:0", "32:0"],
+        "max_asset_tx": {"32:0": "1000"},
+        "allow_wrap_frbtc": true,
+    });
+    assert_eq!(issued["alkanes"], scope);
+    let listed = json_stdout(
+        sats(&dir)
+            .args(["--json", "agent", "list"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(listed[0]["alkanes"], scope);
+    sats(&dir)
+        .args(["agent", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("2:0,32:0 + wrap"));
+
+    // Any asset, with one of them capped.
+    let any = json_stdout(
+        sats(&dir)
+            .args([
+                "--json",
+                "agent",
+                "grant",
+                "claude",
+                "--allow-alkanes",
+                "--max-asset",
+                "32:0=5",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        any["alkanes"],
+        serde_json::json!({
+            "allow_transfers": true,
+            "max_asset_tx": {"32:0": "5"},
+            "allow_wrap_frbtc": false,
+        })
+    );
+}
+
 /// Allowlist edits carry the attenuation rule (allow = password,
 /// disallow = none), normalize at the boundary, and never let history
 /// or approvals change the list.
@@ -1728,6 +1823,103 @@ fn approve_executes_with_the_password() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("ambiguous"));
+}
+
+/// The approving human may set the fee rate. It is validated before
+/// anything is touched, shown in the review with its source, never part
+/// of the request's intent, and a fee above the payment needs a
+/// confirmation that --yes does not give.
+#[test]
+fn approve_takes_a_human_fee_rate() {
+    let dir = TempDir::new().unwrap();
+    init_wallet(&dir);
+    let mock = write_mock_provider(&dir);
+    common::fund_wallet(&dir, &[100_000, 100_000]);
+    sats(&dir)
+        .args(["agent", "grant", "claude", "--max-tx", "10000"])
+        .assert()
+        .success();
+    fabricate_pending_request(&dir, "claude", "r-fee-1");
+    let filed = request_json(&dir, "r-fee-1");
+
+    // Out-of-range rates are refused, not clamped, and change nothing.
+    for bad in ["0", "10001"] {
+        sats(&dir)
+            .args(["agent", "approve", "r-fee-1", "--yes", "--fee-rate", bad])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("invalid fee rate"));
+    }
+    sats(&dir)
+        .args(["agent", "approve", "r-fee-1", "--yes", "--fee-rate", "1.5"])
+        .assert()
+        .failure();
+    assert_eq!(request_json(&dir, "r-fee-1"), filed);
+
+    // A rate that makes the fee exceed the payment is not covered by
+    // --yes: without a terminal to confirm on, nothing is signed.
+    sats(&dir)
+        .args(["agent", "approve", "r-fee-1", "--yes", "--fee-rate", "100"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("100 sat/vB [override]"))
+        .stderr(predicate::str::contains(
+            "more than the 5,000 sat being sent",
+        ))
+        .stderr(predicate::str::contains("--yes does not skip"));
+    assert_eq!(request_json(&dir, "r-fee-1")["status"], "pending_approval");
+    assert!(!dir.path().join("wallets/main/signet/transactions").exists());
+
+    // The override reaches the transaction, and the review names it on
+    // stderr even under --json.
+    let sent = json_stdout(
+        sats(&dir)
+            .args([
+                "agent",
+                "approve",
+                "r-fee-1",
+                "--yes",
+                "--json",
+                "--fee-rate",
+                "7",
+            ])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("7 sat/vB [override]")),
+    );
+    assert_eq!(sent["status"], "sent");
+    let overridden_fee = sent["fee_sat"].as_u64().unwrap();
+    // The rate is the human's, for this execution: the request's intent
+    // is what the agent filed.
+    let record = request_json(&dir, "r-fee-1");
+    assert_eq!(record["intent_digest"], filed["intent_digest"]);
+    assert!(!record.to_string().contains("fee_rate"));
+
+    // Without the flag the provider's estimate is used and labelled.
+    fabricate_pending_request(&dir, "claude", "r-fee-2");
+    let estimated = json_stdout(
+        sats(&dir)
+            .args(["agent", "approve", "r-fee-2", "--yes", "--json"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("sat/vB [estimated]")),
+    );
+    assert!(estimated["fee_sat"].as_u64().unwrap() < overridden_fee);
+
+    // An estimate above the payment is flagged in the review, on stderr
+    // under --json, and changes nothing about --yes.
+    std::fs::write(mock.join("fees.json"), r#"{"2": 100.0}"#).unwrap();
+    fabricate_pending_request(&dir, "claude", "r-fee-3");
+    let spiked = json_stdout(
+        sats(&dir)
+            .args(["agent", "approve", "r-fee-3", "--yes", "--json"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("100 sat/vB [estimated]"))
+            .stderr(predicate::str::contains("the estimated fee ("))
+            .stderr(predicate::str::contains("pass --fee-rate")),
+    );
+    assert_eq!(spiked["status"], "sent");
 }
 
 /// A grant change that lands while an approve is waiting on the grant
