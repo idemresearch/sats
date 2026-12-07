@@ -32,7 +32,7 @@ use crate::alkanes::{
     wrapping::{self, WrapReview},
 };
 use anyhow::{Context, Result, bail};
-use sats_core::authz::{Decision, DenyReason, Grant, SpendRequest, evaluate_send};
+use sats_core::authz::{Decision, DenyReason, Grant, SpendRequest, evaluate};
 use sats_core::bitcoin::Network;
 use sats_core::event::EventKind;
 use sats_core::intent::RequestOperation;
@@ -277,9 +277,13 @@ pub fn stage_with(
     };
     // Precheck on the recorded amount, before spending a chain sync on a
     // request the grant now refuses.
-    if let Decision::Deny(reason) =
-        evaluate_send(&grant, &request.recipient, request.amount_sat, now)
-    {
+    if let Decision::Deny(reason) = evaluate(
+        &grant,
+        &request.operation,
+        &request.recipient,
+        request.amount_sat,
+        now,
+    ) {
         let denied = record_denied(store, net_name, request, reason.clone(), now)?;
         return Ok(Stage::Denied(Box::new(denied), reason));
     }
@@ -409,8 +413,13 @@ pub fn stage_with(
 
     // The ladder again on what the transaction actually pays, never on
     // the recorded figure alone. A refusal is recorded, terminal.
-    if let Decision::Deny(reason) = evaluate_send(&grant, &request.recipient, spend.amount_sat, now)
-    {
+    if let Decision::Deny(reason) = evaluate(
+        &grant,
+        &request.operation,
+        &request.recipient,
+        spend.amount_sat,
+        now,
+    ) {
         let denied = record_denied(store, net_name, request, reason.clone(), now)?;
         return Ok(Stage::Denied(Box::new(denied), reason));
     }
@@ -504,9 +513,13 @@ fn commit_inner(
                 return Ok(Outcome::Denied(reason));
             }
         };
-        if let Decision::Deny(reason) =
-            evaluate_send(&grant, &request.recipient, spend.amount_sat, now)
-        {
+        if let Decision::Deny(reason) = evaluate(
+            &grant,
+            &request.operation,
+            &request.recipient,
+            spend.amount_sat,
+            now,
+        ) {
             let denied = record_denied_locked(store, net_name, request, reason.clone(), now)?;
             drop(grant_lock);
             journal_denied(store, net_name, &denied, reason.clone());
@@ -529,9 +542,13 @@ fn commit_inner(
         // Provider rechecks can take time: expiry must still hold when
         // `signing` is persisted.
         let now = now_checked()?;
-        if let Decision::Deny(reason) =
-            evaluate_send(&grant, &request.recipient, spend.amount_sat, now)
-        {
+        if let Decision::Deny(reason) = evaluate(
+            &grant,
+            &request.operation,
+            &request.recipient,
+            spend.amount_sat,
+            now,
+        ) {
             let denied = record_denied_locked(store, net_name, request, reason.clone(), now)?;
             drop(grant_lock);
             journal_denied(store, net_name, &denied, reason.clone());
@@ -1049,6 +1066,12 @@ mod tests {
             token_hash: minted.token_hash.clone(),
             mode: GrantMode::Ask,
             allowed_recipients: None,
+            // These tests exercise execution, not the Alkanes scope.
+            alkanes: sats_core::authz::AlkanesScope {
+                allow_transfers: true,
+                allow_wrap_frbtc: true,
+                ..Default::default()
+            },
             grant_id: new_grant_id().unwrap(),
         }
     }

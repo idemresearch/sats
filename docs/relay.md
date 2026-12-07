@@ -116,7 +116,9 @@ on a local server ([MCP](mcp.md)), with these differences:
   reused key with a different request gets `idempotency_key_conflict`.
 - **`get_grant` shows only what the connection code carries:** agent, network, and
   expiry, with `relayed: true`. Your device holds the amount cap,
-  allowlist, and mode, and enforces them.
+  allowlist, mode, and Alkanes scope, and enforces them. A relayed
+  `request_wrap_frbtc` needs a grant issued with `--allow-wrap`, like a
+  local one.
 - **Wallet reads aren't relayed.** `get_balance`, `get_receive_address`, and
   the Alkanes reads stay local-only, so the relay never sees your
   addresses or balances.

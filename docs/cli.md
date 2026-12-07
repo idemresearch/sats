@@ -203,6 +203,8 @@ rebroadcasts the saved bytes, without signing again.
 ```sh
 sats agent grant <name> [--for <DURATION>] [--max-tx <SATS>]
                  [--mode ask|observe] [--to <ADDRESS>]...
+                 [--allow-alkanes | --allow-asset <ASSET>...]
+                 [--max-asset <ASSET>=<AMOUNT>]... [--allow-wrap]
 ```
 
 | Option | Meaning |
@@ -211,6 +213,16 @@ sats agent grant <name> [--for <DURATION>] [--max-tx <SATS>]
 | `--max-tx` | Per-request amount cap, fee excluded. Anything above is refused outright. Without it, you review every amount. |
 | `--mode` | `ask` (default): every request waits for your approval. `observe`: read-only, and every request is refused. |
 | `--to` | Repeatable. Restricts recipients to this list; anyone else is refused. |
+| `--allow-alkanes` | Lets the agent propose transfers of any Alkanes asset. |
+| `--allow-asset` | Repeatable. Lets the agent propose transfers of these assets only: a `BLOCK:TX` id, or `frbtc`. Can't be combined with `--allow-alkanes`. |
+| `--max-asset` | Repeatable, `<ASSET>=<AMOUNT>`. Per-request cap on one asset in base units; a larger quantity is refused outright. Also allows that asset. |
+| `--allow-wrap` | Lets the agent propose BTC-to-frBTC wraps. |
+
+A grant without an Alkanes flag covers bitcoin sends only: an Alkanes
+transfer is refused as `alkanes_not_allowed` and a wrap as
+`wrap_not_allowed`. With `--allow-alkanes`, `--max-asset` caps the assets
+you name and leaves the rest to your review. The Alkanes scope is set when
+the grant is issued; to change it, re-issue the grant.
 
 Agent names are 1–32 characters of lowercase letters, digits, `-`, or `_`.
 Creating a grant requires your password, but the grant stores only limits and
@@ -343,15 +355,16 @@ Agent transfer proposals use `request_alkanes_send`. The approval queue shows
 the protocol-qualified asset id and quantity separately from BTC postage.
 `sats agent approve` reviews the exact base-unit quantity, recipient, returned
 assets, 546-sat recipient postage, real fee, and total before the password,
-including with `--json` (review on stderr). Existing grants apply: the
-per-request cap checks the BTC postage, not asset quantities.
+including with `--json` (review on stderr). The grant must allow the
+transfer: `--allow-alkanes` or `--allow-asset`, within any `--max-asset`
+cap. `--max-tx` checks the BTC postage, not asset quantities.
 See [transfer requests](mcp.md#request_alkanes_send).
 
 `sats alkanes` is included in standard builds for the supported test networks.
 It needs Subfrost as the network's provider (`sats providers add subfrost`),
 and there is no fallback. Generic execution requires human operation.
-MCP can propose fixed BTC-to-frBTC wraps or exact Alkanes transfers under
-the existing grant, without a separate protocol permission; `sats agent approve`
+MCP can propose fixed BTC-to-frBTC wraps or exact Alkanes transfers when
+the grant allows them ([Agent grants](#agent-grants)); `sats agent approve`
 is their execution path. See [wrapping requests](mcp.md#request_wrap_frbtc). The corresponding
 [MCP reads](mcp.md#alkanes-reads) expose balance, inspection, and advisory
 simulation.

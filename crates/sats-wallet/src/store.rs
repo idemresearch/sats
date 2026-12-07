@@ -299,7 +299,8 @@ impl Store {
         let grant: Grant = serde_json::from_value(value).with_context(recreate)?;
         // An older shape is development state too. Versions 1 through 3
         // carried a budget this build no longer reads; honoring such a
-        // record would silently drop a limit its creator chose.
+        // record would silently drop a limit its creator chose. Version 4
+        // had no Alkanes scope: any grant could file transfers and wraps.
         if grant.format_version < sats_core::authz::GRANT_FORMAT_VERSION {
             bail!("{}", recreate());
         }
@@ -875,6 +876,7 @@ mod tests {
             token_hash: token.token_hash,
             mode: Default::default(),
             allowed_recipients: None,
+            alkanes: Default::default(),
             grant_id: sats_core::authz::new_grant_id().unwrap(),
         }
     }

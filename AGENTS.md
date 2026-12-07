@@ -194,7 +194,9 @@ A workflow two surfaces could need belongs here, not in a command.
   reconciled from the transaction attributed to it (agent, request id,
   intent digest), never guessed.
 - A grant is a credential and a scope — token hash, network, expiry,
-  mode, recipient allowlist, per-request amount cap — not an account. It
+  mode, recipient allowlist, per-request amount cap, and the Alkanes
+  scope (whether transfers and wraps may be proposed, which assets, and
+  per-request quantity caps) — not an account. It
   holds no budget, spending ledger, or fee cap: the human reviews the
   real amount and fee of every execution, so cumulative accounting
   would only repeat that judgement. A budget belongs with an autonomous
@@ -213,7 +215,8 @@ A workflow two surfaces could need belongs here, not in a command.
 
 ### Agent authorization
 
-- `evaluate_send` is the single deterministic policy decision, run at
+- `authz::evaluate` is the single deterministic policy decision for every
+  operation (`evaluate_send` is its bitcoin-send form), run at
   request creation and again at execution on the amount derived from
   the PSBT, under the grant lock before `signing` is persisted.
 - Never execute against an amount or fee a caller reported. Derive both
@@ -225,8 +228,10 @@ A workflow two surfaces could need belongs here, not in a command.
 - Operational conditions carry a typed `error_code`; policy refusals are
   a `denied` request with a `reason`. Never conflate them.
 - The grant alone never allows a spend: every grant boundary is hard —
-  expiry, mode, recipient allowlist, amount cap — and a proposal inside
+  expiry, mode, recipient allowlist, Alkanes scope, amount cap — and a proposal inside
   all of them is `Decision::Ask`, the request state `pending_approval`.
+  The Alkanes scope denies by default: a grant issued without an Alkanes
+  flag proposes bitcoin sends only.
   A pending request is normal workflow, never presented as a denied
   send. Never reintroduce an autonomous path
   to the signer, and never make a boundary approvable.
@@ -239,8 +244,8 @@ A workflow two surfaces could need belongs here, not in a command.
 - Mark a request re-approvable (`failed`) only when it is provable that
   the signer was never invoked. A signer reporting failure cannot prove
   that no signature was produced.
-- The human review (recipient, amount, real fee, total) precedes the
-  password in every mode; `--json` moves it to stderr, never drops it.
+- The human review (recipient, amount, real fee and its rate, total)
+  precedes the password in every mode; `--json` moves it to stderr, never drops it.
 - Never sign again after a broadcast failure: only rebroadcast.
 - Re-read the grant at creation and again under the grant lock at
   execution, so revocation takes effect immediately.
@@ -249,8 +254,10 @@ A workflow two surfaces could need belongs here, not in a command.
 - The agent never retries to make a payment happen: after filing it only
   observes. Do not add an agent-facing tool that approves, unlocks,
   signs, executes, or broadcasts.
-- Agents must not receive `--allow-dust`, password, seed, or
-  raw signing authority outside the grant contract.
+- Agents must not receive `--allow-dust`, a fee rate, password, seed, or
+  raw signing authority outside the grant contract. A fee-rate override
+  is the approving human's, for one execution, and is never recorded on
+  the request.
 
 ### Relay
 
@@ -359,12 +366,13 @@ diverge.
 The pre-release compatibility policy applies: serialized shapes may
 change freely, and unsupported development state fails with a clear
 error naming the recreate step. Grant records carry
-`GRANT_FORMAT_VERSION` (currently 4, a credential and scope without a
-budget); records claiming a newer version are refused because they may
-carry restrictions this build cannot see, and older ones are refused
-with the recreate step, since versions 1 through 3 carried a budget this
-build would otherwise silently drop. Never reuse a retired version
-number. Request and event records carry
+`GRANT_FORMAT_VERSION` (currently 5, a credential and scope without a
+budget, with an explicit Alkanes scope); records claiming a newer version
+are refused because they may carry restrictions this build cannot see,
+and older ones are refused with the recreate step: versions 1 through 3
+carried a budget this build would otherwise silently drop, and version 4
+let any grant file Alkanes transfers and wraps. Never reuse a retired
+version number. Request and event records carry
 their own versions and are read tolerantly for the same forward-safety
 reason. The one backward-reading exception is the pre-daemon
 `wrapped_seed` grant, refused with wallet-rotation guidance. Preserve

@@ -1439,6 +1439,101 @@ fn unreleased_auto_state_fails_closed_and_is_recreated() {
     );
 }
 
+/// The Alkanes flags build the grant's scope: ids are canonical, a cap
+/// allows its asset, and a malformed flag issues nothing.
+#[test]
+fn grant_flags_build_the_alkanes_scope() {
+    let dir = TempDir::new().unwrap();
+    init_wallet(&dir);
+    let grant_path = dir.path().join("wallets/main/signet/grants/claude.json");
+    for bad in [
+        vec!["--max-asset", "frbtc"],
+        vec!["--max-asset", "frbtc=0"],
+        vec!["--max-asset", "frbtc=1.5"],
+        vec!["--max-asset", "frbtc=1", "--max-asset", "32:0=2"],
+        vec!["--allow-asset", "diesel"],
+        vec!["--allow-alkanes", "--allow-asset", "2:0"],
+    ] {
+        sats(&dir)
+            .args(["agent", "grant", "claude"])
+            .args(&bad)
+            .assert()
+            .failure();
+        assert!(!grant_path.exists(), "{bad:?} issued a grant");
+    }
+
+    // The default grant has no Alkanes scope on disk at all.
+    sats(&dir)
+        .args(["agent", "grant", "claude"])
+        .assert()
+        .success();
+    let grant: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&grant_path).unwrap()).unwrap();
+    assert!(grant.get("alkanes").is_none());
+
+    let issued = json_stdout(
+        sats(&dir)
+            .args([
+                "--json",
+                "agent",
+                "grant",
+                "claude",
+                "--allow-asset",
+                "02:00",
+                "--allow-asset",
+                "2:0",
+                "--max-asset",
+                "FRBTC=1000",
+                "--allow-wrap",
+            ])
+            .assert()
+            .success(),
+    );
+    let scope = serde_json::json!({
+        "allow_transfers": true,
+        "allowed_assets": ["2:0", "32:0"],
+        "max_asset_tx": {"32:0": "1000"},
+        "allow_wrap_frbtc": true,
+    });
+    assert_eq!(issued["alkanes"], scope);
+    let listed = json_stdout(
+        sats(&dir)
+            .args(["--json", "agent", "list"])
+            .assert()
+            .success(),
+    );
+    assert_eq!(listed[0]["alkanes"], scope);
+    sats(&dir)
+        .args(["agent", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("2:0,32:0 + wrap"));
+
+    // Any asset, with one of them capped.
+    let any = json_stdout(
+        sats(&dir)
+            .args([
+                "--json",
+                "agent",
+                "grant",
+                "claude",
+                "--allow-alkanes",
+                "--max-asset",
+                "32:0=5",
+            ])
+            .assert()
+            .success(),
+    );
+    assert_eq!(
+        any["alkanes"],
+        serde_json::json!({
+            "allow_transfers": true,
+            "max_asset_tx": {"32:0": "5"},
+            "allow_wrap_frbtc": false,
+        })
+    );
+}
+
 /// Allowlist edits carry the attenuation rule (allow = password,
 /// disallow = none), normalize at the boundary, and never let history
 /// or approvals change the list.

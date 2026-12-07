@@ -325,6 +325,21 @@ pub struct GrantArgs {
     /// Without --to, every recipient may be proposed
     #[arg(long = "to", value_name = "ADDRESS")]
     pub to: Vec<String>,
+    /// Let the agent propose transfers of any Alkanes asset. Without an
+    /// Alkanes flag, a grant covers bitcoin sends only
+    #[arg(long, conflicts_with = "allow_asset")]
+    pub allow_alkanes: bool,
+    /// Let the agent propose transfers of this asset only (repeatable):
+    /// a BLOCK:TX id, or a name sats knows: frbtc
+    #[arg(long = "allow-asset", value_name = "ASSET")]
+    pub allow_asset: Vec<String>,
+    /// Hard per-request cap on one asset, in base units (repeatable):
+    /// larger quantities are refused outright. Also allows that asset
+    #[arg(long = "max-asset", value_name = "ASSET=AMOUNT")]
+    pub max_asset: Vec<String>,
+    /// Let the agent propose BTC-to-frBTC wraps
+    #[arg(long)]
+    pub allow_wrap: bool,
     /// Print an MCP URL that reaches this wallet through the linked relay
     /// (see sats relay link), for agents that can't run sats locally
     #[arg(long)]

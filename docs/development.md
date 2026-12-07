@@ -83,7 +83,7 @@ For Alkanes workflow changes, also run
 `cargo test -p sats-wallet --locked alkanes::`.
 For agent wrapping, also run the `request::execute::tests::wrap_` native
 suite and the `frbtc_` tests in the CLI MCP suite. These exercise the fixed
-contract wire vectors, human review, ordinary BTC grant limits, changed facts, and failures on both sides of the signature boundary.
+contract wire vectors, human review, grant limits, changed facts, and failures on both sides of the signature boundary.
 Its signer probes cover the staged operation, factory and signer failures,
 persistence-before-broadcast, and retaining signatures after broadcast failure.
 The CLI Alkanes integration suite includes real-terminal review, password,
@@ -154,7 +154,7 @@ Alkanes transfer requests are covered at three layers: pure intent/version
 and transfer-output checks, native executor tests with a signer probe, and the
 served MCP → human CLI approval → observed receipt integration. Tests cover
 full-u128 quantities, idempotency across operations, local keyless filing,
-ordinary grant limits, changed indexed inputs, revocation/replacement, and
+grant limits and the Alkanes scope, changed indexed inputs, revocation/replacement, and
 post-signature uncertainty. Terminal tests verify that exact asset effects
 and BTC costs are visible before password entry in text, JSON, and `--yes`
 modes. All use disposable wallets and deterministic mock providers.

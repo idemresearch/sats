@@ -91,6 +91,7 @@ grant and can never exceed it.
 | Mode | `ask` (default): every request waits for you. `observe`: read-only. There is no autonomous mode. |
 | `--max-tx` | Optional per-request amount cap, fee excluded; above it is `over_max_tx` |
 | `--to` allowlist | Optional; any other recipient is `recipient_not_allowed` |
+| Alkanes scope | Off by default. `--allow-alkanes` or `--allow-asset` permit transfers, `--max-asset` caps one request's quantity of an asset, `--allow-wrap` permits frBTC wraps |
 | Expiry | `--for`, default 24h |
 | Network | The one network the grant authorizes |
 | Token hash | SHA-256 of the agent's bearer token |
@@ -135,11 +136,12 @@ need.
 
 ### Grant format
 
-Grants use `format_version: 4`, a credential and scope with no budget.
-Wrapping uses the same limits as asset transfers and requires no
-protocol-specific permission. Grants of versions 1 through 3 carried a
+Grants use `format_version: 5`, a credential and scope with no budget and
+an explicit Alkanes scope. Grants of versions 1 through 3 carried a
 budget, so they are refused with re-issue guidance; their limits are never
-silently discarded. BTC send requests retain
+silently discarded. Version 4 had no Alkanes scope, so any grant could file
+transfers and wraps; it is refused the same way rather than read as
+"everything allowed" or silently narrowed. BTC send requests retain
 version 1; frBTC wrapping requests use version 3, binding their recorded
 contract facts and operation so an older binary cannot reinterpret them as
 plain payments. Asset-transfer requests use version 4 and a separate digest
@@ -158,14 +160,25 @@ alone is not enough.
 
 ## The authorization ladder
 
-`evaluate_send` is one deterministic, pure decision with typed outcomes. It
-checks, in order:
+`authz::evaluate` is one deterministic, pure decision with typed outcomes,
+for sends, wraps, and asset transfers alike. It checks, in order:
 
 1. expiry (`expired`);
 2. observe mode (`observe_only`);
 3. the recipient allowlist (`recipient_not_allowed`);
-4. the amount cap (`over_max_tx`);
-5. otherwise **ask**: the request is `pending_approval`.
+4. for an asset transfer, that the grant allows transfers
+   (`alkanes_not_allowed`); for a wrap, that it allows wraps
+   (`wrap_not_allowed`);
+5. for an asset transfer, the asset allowlist (`asset_not_allowed`);
+6. for an asset transfer, that asset's quantity cap (`over_max_asset`);
+7. the amount cap (`over_max_tx`), on the payment, the wrapped amount, or
+   a transfer's 546-sat postage;
+8. otherwise **ask**: the request is `pending_approval`.
+
+Rungs 4 through 6 don't apply to a bitcoin send. The Alkanes scope denies
+by default, so a grant issued without an Alkanes flag proposes bitcoin
+sends only. Its caps are per request, like `--max-tx`: the grant holds no
+asset budget.
 
 Ask is the only outcome that isn't a denial, so "no unapproved request
 reaches the signer" is a structural property of the ladder, not a setting.
@@ -435,8 +448,8 @@ provider's simulation is never the only check before the signer. Views come
 from the network's provider, which must be Subfrost. MCP exposes Alkanes balance, inspection,
 and advisory simulation, authenticated against the pinned network's grant
 on every call. These reads never prepare, execute, sign, or broadcast.
-The separate fixed `request_wrap_frbtc` capability files a request under
-the ordinary BTC grant for human approval. `request_alkanes_send` files an exact asset transfer under the same grant; generic contract execution proposals remain unavailable.
+The separate fixed `request_wrap_frbtc` capability files a request for
+human approval when the grant allows wraps. `request_alkanes_send` files an exact asset transfer when the grant allows that asset and quantity; generic contract execution proposals remain unavailable.
 Provider text is untrusted data, and asset quantities use decimal strings
 to preserve u128 precision. The generic simulation request format has not been
 verified against a live endpoint. Wrapping uses a separate exact-transaction
@@ -475,7 +488,7 @@ to the recipient.
 | Stolen wallet database | No private descriptors in SQLite | Addresses and balances exposed |
 | Stolen sealed seed | Argon2id plus authenticated encryption | Password strength; offline guessing |
 | Read grant file | Limits and token hash only | Reveals limits and expiry |
-| Stolen agent token | Every request waits for your password; the amount cap, allowlist, and expiry are enforced at filing and execution | Can file and read within the grant until it is revoked or expires |
+| Stolen agent token | Every request waits for your password; the amount cap, allowlist, Alkanes scope, and expiry are enforced at filing and execution | Can file and read within the grant until it is revoked or expires |
 | Lied-about amount or fee | Recomputed from the PSBT against the wallet's descriptors | An understated input yields an unrelayable transaction |
 | Inflated fee estimate | The real fee is in every approval review | Approving a high fee without reading it |
 | Compromised MCP process | Holds a token, never a key; forged approvals need the password | Same as a stolen token |
@@ -566,12 +579,15 @@ in `sats-alkanes::names`, today `frbtc` for `32:0`; it resolves before a
 request is recorded, so records and digests carry only ids. Request format 4 prevents older binaries
 from interpreting an asset transfer as an ordinary BTC payment.
 
-No protocol grant flags are added. The existing grant authorizes proposals;
-its recipient allowlist applies to the destination and its amount cap checks
-the fixed 546-sat recipient postage. **The grant does not cap asset quantity
-or value.** The human must review the asset id and exact base-unit quantity
-as well as recipient, returned assets, postage, fee, and total before
-authorizing that request.
+The grant's Alkanes scope decides what may be proposed: transfers are off
+unless the grant was issued with `--allow-alkanes` or `--allow-asset`, an
+asset allowlist is finite, and `--max-asset` is a hard per-request cap on
+one asset's base-unit quantity. The recipient allowlist applies to the
+destination and the amount cap checks the fixed 546-sat recipient postage.
+**The grant never caps an asset's value, and caps its quantity only where
+you set `--max-asset`.** The human must review the asset id and exact
+base-unit quantity as well as recipient, returned assets, postage, fee, and
+total before authorizing that request.
 
 The shared CLI/native transfer builder syncs successfully, selects indexed
 asset inputs, and excludes unrelated assets, unknown outputs, and dust from

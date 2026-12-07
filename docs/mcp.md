@@ -7,7 +7,7 @@ Bitcoin payments, frBTC wraps, and Alkanes transfers; only you can approve them.
 the grant its token names. The server holds no key material and never
 prepares, signs, or broadcasts. The flow:
 
-1. The agent calls `request_send`, `request_wrap_frbtc`, or `request_alkanes_send` under the existing grant. sats records the request as
+1. The agent calls `request_send`, `request_wrap_frbtc`, or `request_alkanes_send` under its grant. sats records the request as
    `pending_approval`, or `denied` if it crosses a grant limit.
 2. You run `sats agent approve`, review the payment, and enter your password.
    That command signs and broadcasts, in your process.
@@ -180,7 +180,19 @@ wallet's derivation index.
 ### `get_grant`
 
 Returns the mode, per-request amount cap (`max_tx_sat`, absent when uncapped),
-recipient allowlist, and expiry. A grant holds no budget: every request waits
+recipient allowlist, Alkanes scope, and expiry. The scope is under `alkanes`:
+
+```json
+{
+  "allow_transfers": true,
+  "allowed_assets": ["32:0"],
+  "max_asset_tx": { "32:0": "1000" },
+  "allow_wrap_frbtc": false
+}
+```
+
+An empty `allowed_assets` with `allow_transfers: true` means any asset. Caps
+are decimal strings in base units. A grant holds no budget: every request waits
 for a human who sees its real amount and fee.
 `active: false` means the grant was revoked, expired, or re-issued with a
 different token. It then carries no limits, and the message names the command
@@ -245,11 +257,21 @@ Leading zeros in the id and amount are normalized. Numeric JSON amounts,
 zero, negatives, overflow, and unknown arguments are rejected. The agent
 cannot supply postage, fee rates, calldata, a PSBT, or signing inputs.
 
-No new grant or protocol flag is needed. The current ask grant applies its
-recipient allowlist, expiry, and amount cap.
-**The amount cap checks the fixed 546-sat recipient postage; the grant does
-not limit the asset quantity or its value.** Every quantity needs human
-review and approval; an observe grant records `observe_only`.
+The grant must allow the transfer. A grant covers bitcoin sends only unless
+you issue it with an Alkanes flag:
+
+| Grant flag | Effect on `request_alkanes_send` |
+|---|---|
+| none | Every transfer is `alkanes_not_allowed` |
+| `--allow-alkanes` | Any asset may be proposed |
+| `--allow-asset <ASSET>` | Only the listed assets; any other is `asset_not_allowed` |
+| `--max-asset <ASSET>=<AMOUNT>` | Allows the asset and caps one request's quantity in base units; above it is `over_max_asset` |
+
+The recipient allowlist and expiry apply as for a send, and `--max-tx`
+checks the fixed 546-sat recipient postage. A cap is per request: the grant
+holds no asset budget. Without a cap for an asset, the grant doesn't limit
+its quantity. Every quantity needs human review and approval; an observe
+grant records `observe_only`.
 
 Filing is local: no provider access, wallet sync, transaction preparation,
 seed access, or signature. The receipt includes:
@@ -284,7 +306,8 @@ A `sent` receipt means broadcast; confirmation and indexing must be observed
 separately with `alkanes_balance`. After filing, the agent only observes
 `check_request`. It must never refile to make a transfer complete.
 
-For a manual test with your existing `t4` alias and ask grant:
+For a manual test with your existing `t4` alias and an ask grant issued with
+`--allow-alkanes` or `--allow-asset`:
 
 ```sh
 t4 alkanes balance --json
@@ -309,8 +332,8 @@ then record them in the request. The MCP process never prepares a
 transaction or accesses a seed. Repeated calls return the existing receipt
 without provider access.
 
-Wrapping uses the ordinary sats grant, with no protocol-specific flag or
-permission. Existing grants work within their BTC limits: ask mode, expiry,
+Wrapping needs a grant issued with `--allow-wrap`; without it a wrap is
+`wrap_not_allowed`. The grant's BTC limits apply too: ask mode, expiry,
 recipient allowlist, and amount cap. Observe mode refuses wraps. A recipient
 allowlist must include the BTC signer address. The amount cap checks the
 **gross BTC payment**; 546 sat of postage stays in the wallet's frBTC
@@ -344,8 +367,8 @@ For a testnet4 manual test (using an existing `t4` alias):
 
 ```sh
 t4 alkanes frbtc info --json
-t4 agent grant alkanes-ai --mode ask --max-tx 10k
-# Use an existing ask grant with sufficient limits, or reconnect using the new token.
+t4 agent grant alkanes-ai --mode ask --max-tx 10k --allow-wrap
+# Use an existing ask grant that allows wraps, or reconnect using the new token.
 # Ask the agent to call request_wrap_frbtc with amount_sat=10000 and key wrap-1.
 t4 agent requests
 t4 agent approve <request-id>
@@ -433,6 +456,10 @@ filing the same proposal again can't expand authority.
 | `expired` | The grant has expired |
 | `observe_only` | The grant is observe-only |
 | `recipient_not_allowed` | The recipient isn't on the grant's allowlist |
+| `alkanes_not_allowed` | The grant doesn't allow Alkanes transfers |
+| `wrap_not_allowed` | The grant doesn't allow frBTC wraps |
+| `asset_not_allowed` | The asset isn't on the grant's asset allowlist |
+| `over_max_asset` | The quantity exceeds the grant's per-request cap for that asset |
 | `over_max_tx` | The amount exceeds the per-request cap |
 | `revoked` | The grant that created the request was revoked or re-issued |
 
