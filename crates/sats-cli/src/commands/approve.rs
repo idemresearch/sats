@@ -185,8 +185,20 @@ fn approve(
     // A fee above the payment never defaults to yes.
     let default_yes = selected.is_none() && !high_fee;
     let no_terminal = !std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let estimate_warning = staged.estimated_fee_exceeds_amount().then(|| {
+        format!(
+            "the estimated fee ({} sat at {} sat/vB) is more than the {} sat being sent — \
+             pass --fee-rate to choose a lower rate",
+            format_sats(staged.spend().fee_sat),
+            rate.sat_vb,
+            format_sats(staged.spend().amount_sat),
+        )
+    });
     if json {
         ui::kv_rows_stderr(&rows);
+        if let Some(warning) = &estimate_warning {
+            eprintln!("! {warning}");
+        }
         if high_fee && no_terminal {
             anyhow::bail!("{} — confirm it on a terminal", high_fee_warning(&staged));
         }
@@ -205,6 +217,9 @@ fn approve(
         }
     } else {
         ui::kv_rows(&rows);
+        if let Some(warning) = &estimate_warning {
+            ui::warn(warning);
+        }
         if high_fee && no_terminal {
             anyhow::bail!("{} — confirm it on a terminal", high_fee_warning(&staged));
         }

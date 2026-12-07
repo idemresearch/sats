@@ -138,9 +138,18 @@ impl Staged {
     /// explicit confirmation for it that no skip flag covers. Asset
     /// transfers are exempt, since their bitcoin amount is only postage.
     pub fn fee_exceeds_amount(&self) -> bool {
-        self.fee_rate_overridden
-            && self.asset_transfer_review.is_none()
-            && self.spend.fee_sat > self.spend.amount_sat
+        self.fee_rate_overridden && self.fee_above_amount()
+    }
+
+    /// True when the provider's estimate makes the fee exceed the bitcoin
+    /// being sent. Nobody typed this rate, so it is worth a visible
+    /// warning in the review and no more: it changes no confirmation.
+    pub fn estimated_fee_exceeds_amount(&self) -> bool {
+        !self.fee_rate_overridden && self.fee_above_amount()
+    }
+
+    fn fee_above_amount(&self) -> bool {
+        self.asset_transfer_review.is_none() && self.spend.fee_sat > self.spend.amount_sat
     }
 }
 

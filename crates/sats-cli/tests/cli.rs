@@ -1833,7 +1833,7 @@ fn approve_executes_with_the_password() {
 fn approve_takes_a_human_fee_rate() {
     let dir = TempDir::new().unwrap();
     init_wallet(&dir);
-    write_mock_provider(&dir);
+    let mock = write_mock_provider(&dir);
     common::fund_wallet(&dir, &[100_000, 100_000]);
     sats(&dir)
         .args(["agent", "grant", "claude", "--max-tx", "10000"])
@@ -1905,6 +1905,21 @@ fn approve_takes_a_human_fee_rate() {
             .stderr(predicate::str::contains("sat/vB [estimated]")),
     );
     assert!(estimated["fee_sat"].as_u64().unwrap() < overridden_fee);
+
+    // An estimate above the payment is flagged in the review, on stderr
+    // under --json, and changes nothing about --yes.
+    std::fs::write(mock.join("fees.json"), r#"{"2": 100.0}"#).unwrap();
+    fabricate_pending_request(&dir, "claude", "r-fee-3");
+    let spiked = json_stdout(
+        sats(&dir)
+            .args(["agent", "approve", "r-fee-3", "--yes", "--json"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("100 sat/vB [estimated]"))
+            .stderr(predicate::str::contains("the estimated fee ("))
+            .stderr(predicate::str::contains("pass --fee-rate")),
+    );
+    assert_eq!(spiked["status"], "sent");
 }
 
 /// A grant change that lands while an approve is waiting on the grant

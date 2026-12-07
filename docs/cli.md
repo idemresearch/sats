@@ -329,6 +329,10 @@ and asks you to confirm on a terminal. `--yes` doesn't skip that
 confirmation. Asset transfers are exempt, because their bitcoin amount is
 only postage.
 
+If the provider's estimate does the same, the review carries a warning line
+and nothing else changes: `--yes` still applies, and you can decline and
+approve again with `--fee-rate`.
+
 `dismiss` declines a pending, failed, or unresolved request. It needs no
 password. Dismissing an unresolved request only closes the record: a
 signature may still exist. Both commands
