@@ -168,8 +168,9 @@ that needs the provider. Local commands keep working while you fix it, and
 Providers estimate fees; you choose the confirmation target, per network, from
 1 to 1008 blocks (default 2), with `fee_target` under `[<network>]`. The
 target applies to every send, including approved agent requests. A human
-`--fee-rate` overrides it for one command. Agents can't choose a target or
-rate; you see the real fee in every approval review.
+`--fee-rate` overrides it for one command, on `sats send`,
+`sats alkanes send`, and `sats agent approve`. Agents can't choose a target
+or rate; you see the real fee and its rate in every approval review.
 
 A target is a fee-estimation preference, not a confirmation guarantee.
 Test-network estimates can be high. If a reviewed fee is higher than you

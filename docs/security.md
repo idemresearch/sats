@@ -231,13 +231,18 @@ place an agent request reaches the signer.
    reason `revoked`. A new grant never inherits old requests.
 2. **Prepare.** sats builds the transaction on fresh chain state through the
    same pipeline as a human send. Approval has no `--allow-dust` option.
+   You may pass `--fee-rate` to replace the provider's estimate; it
+   replaces nothing else, is not recorded on the request or in its intent
+   digest, and is never accepted from an agent.
 3. **Verify.** sats derives what the PSBT pays from the wallet's own
    descriptors and refuses unless it matches the recorded recipient and
    amount. A foreign input is refused outright.
 4. **Re-check.** The ladder runs again on the derived amount.
 5. **Review.** You see wallet, network, full recipient, amount, real fee,
-   and total, then confirm and enter your password. With `--json`, the
-   review goes to stderr. It is never skipped.
+   the fee rate and whether you or the provider chose it, and total, then
+   confirm and enter your password. With `--json`, the review goes to
+   stderr. It is never skipped. A fee larger than the payment under your
+   own `--fee-rate` needs a confirmation that `--yes` does not give.
 6. **Commit.** Under the grant lock, sats re-reads the request and the
    grant, re-runs the ladder, persists the request as `signing`, and
    records the approval in the audit log.

@@ -395,6 +395,9 @@ pub enum AgentCommand {
         /// Skip confirmation for an explicit id (the password is still required)
         #[arg(short, long)]
         yes: bool,
+        /// Fee rate in sat/vB (default: estimated for configured target)
+        #[arg(long, value_name = "SAT_VB")]
+        fee_rate: Option<u64>,
     },
     /// Dismiss a pending request without executing it
     Dismiss {

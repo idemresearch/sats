@@ -76,7 +76,25 @@ pub struct Staged {
     services: Services,
     wrap_review: Option<WrapReview>,
     asset_transfer_review: Option<TransferReview>,
+    fee_rate_overridden: bool,
     _claim: RequestClaim,
+}
+
+/// What the approving human chose for one execution. Nothing here comes
+/// from the agent or is recorded on the request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StageOptions {
+    /// Fee rate in whole sat/vB, replacing the provider's estimate.
+    pub fee_rate: Option<u64>,
+}
+
+/// The rate a staged transaction was built at, and where it came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeeRateReview {
+    /// Whole sat/vB, rounded up.
+    pub sat_vb: u64,
+    /// The human supplied it; otherwise the provider estimated it.
+    pub overridden: bool,
 }
 
 impl Staged {
@@ -105,6 +123,24 @@ impl Staged {
     /// PSBT, not from the caller.
     pub fn spend(&self) -> &SpendRequest {
         &self.spend
+    }
+
+    /// The fee rate the transaction was built at.
+    pub fn fee_rate(&self) -> FeeRateReview {
+        FeeRateReview {
+            sat_vb: self.prepared.fee_rate.to_sat_per_vb_ceil(),
+            overridden: self.fee_rate_overridden,
+        }
+    }
+
+    /// True when a human-chosen rate makes the fee exceed the bitcoin
+    /// being sent: almost always a mistyped rate. A surface must get an
+    /// explicit confirmation for it that no skip flag covers. Asset
+    /// transfers are exempt, since their bitcoin amount is only postage.
+    pub fn fee_exceeds_amount(&self) -> bool {
+        self.fee_rate_overridden
+            && self.asset_transfer_review.is_none()
+            && self.spend.fee_sat > self.spend.amount_sat
     }
 }
 
@@ -161,6 +197,32 @@ pub fn stage(
     resolve_services: impl FnOnce() -> Result<Services>,
     id_or_prefix: &str,
 ) -> Result<Stage> {
+    stage_with(
+        store,
+        network,
+        resolve_services,
+        id_or_prefix,
+        StageOptions::default(),
+    )
+}
+
+/// [`stage`] with the approving human's choices.
+///
+/// A fee-rate override is validated before the request is claimed, so a
+/// mistyped rate changes nothing. It replaces the provider's estimate
+/// only: the sync, the exclusions, the intent verification, and the
+/// grant's ladder run exactly as without it. The rate is not part of the
+/// request or its intent digest.
+pub fn stage_with(
+    store: &Store,
+    network: Network,
+    resolve_services: impl FnOnce() -> Result<Services>,
+    id_or_prefix: &str,
+    options: StageOptions,
+) -> Result<Stage> {
+    if let Some(sat_vb) = options.fee_rate {
+        prepare::fee_rate_override(sat_vb)?;
+    }
     let net_name = network_name(network);
     let request = store.find_agent_request(net_name, id_or_prefix)?;
     let request = reconcile(store, network, request)?;
@@ -229,15 +291,24 @@ pub fn stage(
         match &request.operation {
             RequestOperation::Send => {
                 let mut ctx = walletd::open(store, network)?;
-                let prepare_request =
-                    prepare::PrepareRequest::for_agent(&request.recipient, request.amount_sat);
+                let prepare_request = prepare::PrepareRequest::for_agent(
+                    &request.recipient,
+                    request.amount_sat,
+                    options.fee_rate,
+                );
                 let prepared = prepare::build(&mut ctx, &services, &prepare_request)?;
                 ctx.persist()?;
                 Ok((ctx, services, prepared, None, None))
             }
             RequestOperation::FrbtcWrap { contract } => {
-                let wrap =
-                    wrapping::prepare(store, network, &services, contract, request.amount_sat)?;
+                let wrap = wrapping::prepare(
+                    store,
+                    network,
+                    &services,
+                    contract,
+                    request.amount_sat,
+                    options.fee_rate,
+                )?;
                 Ok((
                     wrap.ctx,
                     services,
@@ -255,7 +326,7 @@ pub fn stage(
                         .map_err(|e| anyhow::anyhow!("{e}"))?,
                     amount: intent.amount,
                     address: request.recipient.clone(),
-                    fee_rate: None,
+                    fee_rate: options.fee_rate,
                     postage_sat: request.amount_sat,
                 };
                 let transfer = transfer::prepare(store, network, &services, &args)?;
@@ -353,6 +424,7 @@ pub fn stage(
         services,
         wrap_review,
         asset_transfer_review,
+        fee_rate_overridden: options.fee_rate.is_some(),
         _claim: claim,
     })))
 }
@@ -2511,7 +2583,7 @@ mod tests {
         let prepared = prepare::build(
             &mut ctx,
             &services,
-            &prepare::PrepareRequest::for_agent(ADDRESS, 10_000),
+            &prepare::PrepareRequest::for_agent(ADDRESS, 10_000, None),
         )
         .unwrap();
         ctx.persist().unwrap();

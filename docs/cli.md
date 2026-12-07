@@ -21,7 +21,7 @@ exact options in your installed version.
 | `sats agent list` | List active grants and their limits |
 | `sats agent revoke <name>` | Delete a grant immediately |
 | `sats agent requests [--all\|--watch]` | List requests that need attention, or stream new ones |
-| `sats agent approve [ID] [--yes]` | Review, authorize, sign, and broadcast one request |
+| `sats agent approve [ID] [--yes] [--fee-rate <SAT_VB>]` | Review, authorize, sign, and broadcast one request |
 | `sats agent dismiss <ID>` | Decline a request |
 | `sats agent log [--limit N] [--request ID]` | Show the agent event log |
 | `sats agent serve <name>` | Run the MCP server for an agent ([MCP](mcp.md)) |
@@ -157,7 +157,7 @@ Every send, human or agent, takes the same path:
    send. Your own unconfirmed change stays spendable. If every output is
    excluded, stop and say so.
 4. Estimate the fee for the configured target (2 blocks by default), unless
-   you pass `--fee-rate`.
+   you pass `--fee-rate` (whole sat/vB, 1 to 10,000).
 5. Build the unsigned PSBT in memory.
 
 A sync failure stops the send. `--allow-dust` applies only to that one command
@@ -274,7 +274,7 @@ and skips unreadable lines with a warning.
 
 ```sh
 sats agent approve               # pick from a list in your terminal
-sats agent approve <id> [--yes]  # approve a specific id or unique prefix
+sats agent approve <id> [--yes] [--fee-rate <SAT_VB>]  # a specific id or unique prefix
 sats agent dismiss <id>
 ```
 
@@ -290,7 +290,7 @@ To approve, sats:
 1. prepares the transaction on fresh chain state;
 2. checks that it pays exactly the recipient and amount the agent requested;
 3. re-checks the grant;
-4. shows wallet, network, full recipient, amount, fee, and total;
+4. shows wallet, network, full recipient, amount, fee, fee rate, and total;
 5. asks you to confirm, then asks for your password;
 6. re-checks the grant once more, signs, saves the transaction, and
    broadcasts.
@@ -301,8 +301,21 @@ result goes to stdout. A cancelled selection returns `status: cancelled`.
 
 A request outside its grant's current limits, or whose grant was revoked,
 expired, or re-issued, is refused before the password prompt and recorded as
-`denied`. The only way forward is a new request under a new grant. Approval
-has no `--fee-rate`. If fee estimation fails, fix the configured provider.
+`denied`. The only way forward is a new request under a new grant.
+
+`--fee-rate <SAT_VB>` sets the fee rate for this approval, in whole sat/vB
+from 1 to 10,000, instead of the provider's estimate. Use it when the
+estimate fails or is more than you want to pay. Everything else is
+unchanged: sats still syncs, applies every exclusion, and checks the
+transaction against the request and the grant. The review shows the rate as
+`[override]` or `[estimated]` beside the absolute fee. The rate is yours for
+this one execution. It isn't stored on the request, and agents can't supply
+one.
+
+If your rate makes the fee larger than the bitcoin being sent, sats warns
+and asks you to confirm on a terminal. `--yes` doesn't skip that
+confirmation. Asset transfers are exempt, because their bitcoin amount is
+only postage.
 
 `dismiss` declines a pending, failed, or unresolved request. It needs no
 password. Dismissing an unresolved request only closes the record: a

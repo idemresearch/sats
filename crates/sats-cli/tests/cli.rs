@@ -1730,6 +1730,88 @@ fn approve_executes_with_the_password() {
         .stderr(predicate::str::contains("ambiguous"));
 }
 
+/// The approving human may set the fee rate. It is validated before
+/// anything is touched, shown in the review with its source, never part
+/// of the request's intent, and a fee above the payment needs a
+/// confirmation that --yes does not give.
+#[test]
+fn approve_takes_a_human_fee_rate() {
+    let dir = TempDir::new().unwrap();
+    init_wallet(&dir);
+    write_mock_provider(&dir);
+    common::fund_wallet(&dir, &[100_000, 100_000]);
+    sats(&dir)
+        .args(["agent", "grant", "claude", "--max-tx", "10000"])
+        .assert()
+        .success();
+    fabricate_pending_request(&dir, "claude", "r-fee-1");
+    let filed = request_json(&dir, "r-fee-1");
+
+    // Out-of-range rates are refused, not clamped, and change nothing.
+    for bad in ["0", "10001"] {
+        sats(&dir)
+            .args(["agent", "approve", "r-fee-1", "--yes", "--fee-rate", bad])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("invalid fee rate"));
+    }
+    sats(&dir)
+        .args(["agent", "approve", "r-fee-1", "--yes", "--fee-rate", "1.5"])
+        .assert()
+        .failure();
+    assert_eq!(request_json(&dir, "r-fee-1"), filed);
+
+    // A rate that makes the fee exceed the payment is not covered by
+    // --yes: without a terminal to confirm on, nothing is signed.
+    sats(&dir)
+        .args(["agent", "approve", "r-fee-1", "--yes", "--fee-rate", "100"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("100 sat/vB [override]"))
+        .stderr(predicate::str::contains(
+            "more than the 5,000 sat being sent",
+        ))
+        .stderr(predicate::str::contains("--yes does not skip"));
+    assert_eq!(request_json(&dir, "r-fee-1")["status"], "pending_approval");
+    assert!(!dir.path().join("wallets/main/signet/transactions").exists());
+
+    // The override reaches the transaction, and the review names it on
+    // stderr even under --json.
+    let sent = json_stdout(
+        sats(&dir)
+            .args([
+                "agent",
+                "approve",
+                "r-fee-1",
+                "--yes",
+                "--json",
+                "--fee-rate",
+                "7",
+            ])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("7 sat/vB [override]")),
+    );
+    assert_eq!(sent["status"], "sent");
+    let overridden_fee = sent["fee_sat"].as_u64().unwrap();
+    // The rate is the human's, for this execution: the request's intent
+    // is what the agent filed.
+    let record = request_json(&dir, "r-fee-1");
+    assert_eq!(record["intent_digest"], filed["intent_digest"]);
+    assert!(!record.to_string().contains("fee_rate"));
+
+    // Without the flag the provider's estimate is used and labelled.
+    fabricate_pending_request(&dir, "claude", "r-fee-2");
+    let estimated = json_stdout(
+        sats(&dir)
+            .args(["agent", "approve", "r-fee-2", "--yes", "--json"])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("sat/vB [estimated]")),
+    );
+    assert!(estimated["fee_sat"].as_u64().unwrap() < overridden_fee);
+}
+
 /// A grant change that lands while an approve is waiting on the grant
 /// lock is honored: the request is denied, nothing is drawn or signed.
 /// (The in-process re-check between the review and the commit is

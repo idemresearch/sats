@@ -8,7 +8,7 @@ use sats_core::engine;
 use sats_core::error::PlanError;
 use sats_core::plan::PreparedSpend;
 
-use crate::provider::Services;
+use crate::provider::{MAX_FEE_RATE_SAT_VB, Services};
 use crate::store::unix_now;
 use crate::walletd::WalletCtx;
 
@@ -22,14 +22,29 @@ pub struct PrepareRequest<'a> {
 }
 
 impl<'a> PrepareRequest<'a> {
-    pub fn for_agent(address: &'a str, amount: u64) -> Self {
+    /// The agent form: no dust bypass. `fee_rate` is the approving
+    /// human's override, never a value the agent supplied.
+    pub fn for_agent(address: &'a str, amount: u64, fee_rate: Option<u64>) -> Self {
         PrepareRequest {
             address,
             amount,
-            fee_rate: None,
+            fee_rate,
             allow_dust: false,
         }
     }
+}
+
+/// A fee rate a human typed, in whole sat/vB. It replaces the provider's
+/// estimate and nothing else: the chain sync and every exclusion still
+/// run. Zero would not relay, and anything above the ceiling applied to
+/// provider estimates is far likelier a typo than an intention, so both
+/// are refused rather than clamped.
+pub fn fee_rate_override(sat_vb: u64) -> Result<FeeRate> {
+    let max = MAX_FEE_RATE_SAT_VB as u64;
+    if sat_vb == 0 || sat_vb > max {
+        bail!("invalid fee rate: {sat_vb} sat/vB — use a whole number from 1 to {max}");
+    }
+    Ok(FeeRate::from_sat_per_vb_u32(sat_vb as u32))
 }
 
 /// Unconfirmed payments every spend leaves out, and what they total. No
@@ -146,10 +161,7 @@ pub fn build(
     let unspendable: Vec<OutPoint> = unspendable.into_iter().collect();
 
     let rate = match req.fee_rate {
-        Some(sat_vb) => {
-            let sat_vb = u32::try_from(sat_vb).unwrap_or(u32::MAX).max(1);
-            FeeRate::from_sat_per_vb_u32(sat_vb)
-        }
+        Some(sat_vb) => fee_rate_override(sat_vb)?,
         None => services
             .estimate_fee_rate()
             .context("cannot estimate fee — check the configured fee provider and try again")?,
@@ -164,4 +176,24 @@ pub fn build(
         unix_now(),
     )
     .map_err(|err| explain_shortfall(err, waiting))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_fee_rate_is_refused_out_of_range_never_clamped() {
+        assert!(fee_rate_override(0).is_err());
+        assert!(fee_rate_override(10_001).is_err());
+        assert!(fee_rate_override(u64::MAX).is_err());
+        assert_eq!(
+            fee_rate_override(1).unwrap(),
+            FeeRate::from_sat_per_vb_u32(1)
+        );
+        assert_eq!(
+            fee_rate_override(10_000).unwrap(),
+            FeeRate::from_sat_per_vb_u32(10_000)
+        );
+    }
 }

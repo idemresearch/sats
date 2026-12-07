@@ -83,9 +83,7 @@ impl StagedOperation<'_> {
 
 pub(crate) fn fee_rate(services: &Services, requested: Option<u64>) -> Result<FeeRate> {
     match requested {
-        Some(rate) => Ok(FeeRate::from_sat_per_vb_u32(
-            u32::try_from(rate).unwrap_or(u32::MAX).max(1),
-        )),
+        Some(rate) => crate::prepare::fee_rate_override(rate),
         None => services
             .estimate_fee_rate()
             .context("cannot estimate fee — pass --fee-rate"),

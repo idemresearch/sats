@@ -136,6 +136,7 @@ pub fn build_transfer_plan(
         recipient.to_string(),
         postage_sat,
         fee_sat,
+        fee_rate,
         now_unix,
         excluded_utxos,
         psbt,
