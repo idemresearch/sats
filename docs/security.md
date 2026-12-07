@@ -53,7 +53,10 @@ other OS users, not against a process running as your user.
   not isolate a hostile process running as your OS user with shell access,
   which can tamper with wallet files or executables, read permitted memory,
   or intercept your input. sats has no independent signing hardware and
-  cannot protect a compromised operating system.
+  cannot protect a compromised operating system. Coding agents such as
+  Claude Code and Codex CLI are such a process: see
+  [Shell-capable agents](mcp.md#shell-capable-agents) for running one
+  behind a relay instead.
 - **Memory.** No long-running process keeps an unsealed seed, but `init`,
   restore, password checks, and signing briefly hold plaintext key
   material. `bip39` zeroizes its mnemonic on drop. Display strings, restore
@@ -367,7 +370,21 @@ Balance, status, and history may show cached state and say so.
 
 Coin selection excludes outputs of exactly 546 or 330 sats, common
 inscription postage. This heuristic is local and does not detect assets on
-other output values. An Alkanes provider adds the separate indexer-backed
+other output values. It is a best-effort guard against one common case, not
+metaprotocol protection:
+
+- An inscription on any other value, such as 600, 1,000, or 10,000 sats, is
+  ordinary spendable bitcoin to sats.
+- Runes and BRC-20 balances are not detected on any output. sats has no
+  indexer for them, whatever the provider.
+- Nothing warns you when such an output is selected. It is spent as fee and
+  payment like any other coin, and the asset moves or is destroyed.
+
+**Don't restore a seed that holds inscriptions, Runes, or BRC-20 into
+sats.** Use a seed created for sats. No indexer-backed exclusion exists for
+those protocols; only Alkanes has one.
+
+An Alkanes provider adds the separate indexer-backed
 exclusion described under [Alkanes](#alkanes). Only a human CLI invocation
 can bypass the local heuristic with `--allow-dust`, for that invocation;
 it never bypasses the Alkanes exclusion.
@@ -473,6 +490,12 @@ to the recipient.
 ## Operational guidance
 
 - Use a fresh seed made for sats, and never move it to mainnet.
+- Never restore a seed that holds inscriptions, Runes, or BRC-20: sats can
+  spend those outputs without noticing
+  ([Providers and inscription postage](#providers-and-inscription-postage)).
+- Don't run a shell-capable agent as the user that owns the wallet for
+  anything you care about; put it behind a relay
+  ([Shell-capable agents](mcp.md#shell-capable-agents)).
 - Back up the mnemonic and verify recovery independently.
 - Use a strong, unique wallet password.
 - Run sats only on a machine and user account you trust.

@@ -14,6 +14,51 @@ prepares, signs, or broadcasts. The flow:
 3. The agent observes the result with `check_request`. It never retries or
    files again to make a payment happen.
 
+## Shell-capable agents
+
+Claude Code and Codex CLI run shell commands as your OS user. The setup
+below connects them to a wallet that the same user owns, and MCP does not
+separate the two. MCP limits the tools an agent is *given*; a process with
+your shell can go around them. It can edit `config.toml` to point sats at a
+provider it controls, put another `sats` earlier in `PATH`, replace the
+binary, read wallet files, or capture what you type, including your
+password at `sats agent approve`.
+
+The grant and the approval step protect you from an agent that proposes a
+bad payment. They do not protect you from an agent, or a prompt injected
+into it, that runs hostile commands as you. That's one reason sats refuses
+mainnet ([Security](security.md#limits)).
+
+To put a real boundary between a shell-capable agent and the wallet, keep
+them under different OS users or on different machines, and connect them
+through a [relay](relay.md):
+
+1. Run the agent where it can't reach the wallet's files, binary, or
+   terminal: a container, a VM, a separate OS user, or another machine.
+   Don't mount the wallet directory or your home directory into it.
+2. On the side that holds the wallet, link a relay and issue the grant with
+   `--relay`:
+
+   ```sh
+   sats relay link https://relay.example.com
+   sats agent grant claude --for 24h --max-tx 10k --relay
+   sats relay sync --watch
+   ```
+
+3. Inside the sandbox, add the relay's MCP URL as a remote server and sign
+   in with the connection code. The agent needs no `sats` binary and no
+   grant token.
+4. Approve on the wallet side with `sats agent approve`, in a terminal the
+   agent can't reach.
+
+The agent then holds only an OAuth token for filing and observing. Every
+filing is still decided against the grant on your device. Wallet reads
+aren't relayed, so the agent sees no balance or address
+([what the relay serves](relay.md#what-the-agent-can-do)).
+
+Running the agent and the wallet as the same user is fine for trying sats
+out with test coins. Treat it as a convenience, not as isolation.
+
 ## Connect an agent
 
 Create a grant on a funded wallet:
