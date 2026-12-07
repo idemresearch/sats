@@ -239,9 +239,10 @@ A `sent` receipt means broadcast; confirmation and indexing must be observed
 separately with `alkanes_balance`. After filing, the agent only observes
 `check_request`. It must never refile to make a transfer complete.
 
-For a manual test with your existing `t4` alias and ask grant:
+For a manual test on testnet4 with an existing ask grant:
 
 ```sh
+alias t4='sats --network testnet4'
 t4 alkanes balance --json
 # Ask the agent to call request_alkanes_send with a verified id, base-unit amount,
 # another wallet's address, and a fresh idempotency_key.
@@ -295,9 +296,10 @@ A `sent` receipt means the transaction was broadcast. Wait for confirmation
 and indexing, then call `alkanes_balance` to observe frBTC. Never file a
 second request to make the first one complete. Generic contract execution requests remain unavailable.
 
-For a testnet4 manual test (using an existing `t4` alias):
+For a testnet4 manual test:
 
 ```sh
+alias t4='sats --network testnet4'
 t4 alkanes frbtc info --json
 t4 agent grant alkanes-ai --mode ask --max-tx 10k
 # Use an existing ask grant with sufficient limits, or reconnect using the new token.

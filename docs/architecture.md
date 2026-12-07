@@ -163,7 +163,7 @@ below are relative to it, except `config.toml`, which every wallet shares.
 | Seed | `seed.sealed` | Password-sealed mnemonic, shared by every network |
 | Wallet | `<network>/wallet.sqlite` | Public descriptors and BDK chain state |
 | Transactions | `<network>/transactions/<txid>.json` | Raw signed hex, broadcast status, payment metadata, `origin` |
-| Grants | `<network>/grants/<agent>.json` | Mode, limits, accounting, token hash. No key material. |
+| Grants | `<network>/grants/<agent>.json` | Mode, scope (expiry, recipient allowlist, amount cap), token hash. No key material. |
 | Requests | `<network>/agent-requests/<agent>/<id>.json` | Intent digest, idempotency key, state, `grant_id` |
 | Request locks | `<network>/agent-requests/<agent>/<id>.lock` | OS file lock held while a process executes or reconciles |
 | Event log | `<network>/events/log.jsonl` | Append-only, one JSON line per transition |
@@ -257,7 +257,7 @@ the network when they run. See [Providers](providers.md).
 | Change | Owner | Prove it with |
 |---|---|---|
 | Coin selection, preparation, transaction records | `sats-core::engine`, `plan` | Core unit tests plus CLI and MCP paths |
-| Grant rule or accounting | `sats-core::authz` | Decision edge cases, persistence order, MCP denial tests |
+| Grant rule | `sats-core::authz` | Decision edge cases, persistence order, MCP denial tests |
 | What a PSBT is taken to pay | `sats-core::verify` | Adversarial tests: forged hints, extra outputs, foreign inputs |
 | Request creation, execution, reconciliation | `request` | Executor tests with the signer probe; `tests/mcp.rs` |
 | CLI command or flag | `cli`, `commands`, `main` | CLI integration test; `docs/cli.md` |
