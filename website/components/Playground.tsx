@@ -114,6 +114,30 @@ function styledLine(line: Line): string {
   return `${LINE_STYLE[line.cls] ?? ""}${line.text}${RESET}`;
 }
 
+// xterm breaks a long line at the last column, mid-word. Break at spaces
+// instead; a single word wider than the terminal is left to xterm.
+function wrapText(text: string, cols: number): string[] {
+  if (cols < 1 || text.length <= cols) return [text];
+  const indent = text.slice(0, text.length - text.trimStart().length);
+  const rows: string[] = [];
+  let row = indent;
+  for (const word of text.slice(indent.length).split(" ")) {
+    if (row.length === indent.length) row += word;
+    else if (row.length + 1 + word.length > cols) {
+      rows.push(row);
+      row = indent + word;
+    } else row += " " + word;
+  }
+  rows.push(row);
+  return rows;
+}
+
+function writeLine(terminal: XTerm, line: Line): void {
+  for (const text of wrapText(line.text, terminal.cols)) {
+    terminal.writeln(styledLine({ cls: line.cls, text }));
+  }
+}
+
 function styledPrompt(prompt: string, input: string): string {
   return `${PROMPT}${prompt}${RESET}${BOLD}${input}\x1b[22m`;
 }
@@ -231,7 +255,7 @@ export default function Playground() {
       outputQueueRef.current.push(...added);
       return;
     }
-    for (const line of added) terminal.writeln(styledLine(line));
+    for (const line of added) writeLine(terminal, line);
   }, []);
 
   const ensureWallet = useCallback(async (): Promise<WasmWallet> => {
@@ -1060,7 +1084,7 @@ export default function Playground() {
         });
 
         for (const line of [...WELCOME, ...outputQueueRef.current.splice(0)]) {
-          terminal.writeln(styledLine(line));
+          writeLine(terminal, line);
         }
         writePrompt(() => {
           if (cancelled || !terminal) return;
